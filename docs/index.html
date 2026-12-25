@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Line Check: NBA matchups and market tests</title>
+<meta name="description" content="Who is hurt, who is facing an old team, who is tired, and whether the NBA betting market has been working against the crowd. Updates itself through the day.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23191919'/><path d='M7 21l6-6 4 4 8-9' fill='none' stroke='%23f47230' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap bar">
+    <h1>Line Check <span>NBA</span></h1>
+    <p id="updated" class="muted" role="status">Loading…</p>
+  </div>
+  <div class="wrap">
+    <div class="tabs" role="tablist" aria-label="Sections">
+      <button role="tab" id="tab-games" aria-controls="games" aria-selected="true">Upcoming games</button>
+      <button role="tab" id="tab-market" aria-controls="market" aria-selected="false" tabindex="-1">Is it rigged?</button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <section id="games" role="tabpanel" aria-labelledby="tab-games"></section>
+  <section id="market" role="tabpanel" aria-labelledby="tab-market" hidden></section>
+  <noscript><p>This page needs JavaScript to show the latest games.</p></noscript>
+</main>
+<footer class="wrap foot">
+  <p>For information only. Nothing here is a promise that a bet will win. If betting stops being fun, call or text 1-800-GAMBLER (US).</p>
+  <p id="sources"></p>
+</footer>
+<div id="tip" role="tooltip" hidden></div>
+<script src="app.js" defer></script>
+</body>
+</html>
