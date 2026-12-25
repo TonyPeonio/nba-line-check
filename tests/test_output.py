@@ -42,6 +42,7 @@ def test_market_report_is_sane():
         assert t["verdict"] in ("yes", "slight", "no", "opposite", "small") and 0 <= t["p"] <= t["p_adj"] <= 1
         if t["kind"] == "rate":
             assert t["lo"] <= t["rate"] <= t["hi"]
+    assert m["lopsided"]["all_n"] == m["buckets"][-1]["n"] and 0 <= m["lopsided"]["rate"] <= 1
     for s in m["seasons"]:
         assert 0.4 < s["fav"]["rate"] < 0.6 and 0.4 < s["over"]["rate"] < 0.6, s["season"]
     best = m["model"]["scores"][m["model"]["best"]]

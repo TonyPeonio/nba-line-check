@@ -33,7 +33,8 @@ If one source is down, the page says so and the rest still updates. If the finis
 ## Known limits
 
 - Betting splits are what a group of sportsbooks reports. They cover October 2023 onward.
-- Opening lines for 2023-24 come from a different sportsbook than later seasons.
+- Reported splits were far more lopsided in 2023-24 than in later seasons, so most games with 90% or more of the money on one side come from that season. The page also tests the most lopsided tenth of every season.
+- Opening lines for 2023-24 are the median of the sportsbooks in ESPN's archive. Later seasons use Action Network's opener.
 - Player lines are missing for some months; the page lists the months it has.
 - Player results cover players on a current NBA roster.
 - The data can show patterns. It cannot show who placed a bet or why a player missed a shot.

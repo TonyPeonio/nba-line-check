@@ -449,6 +449,15 @@ def bucket_table(v: pd.DataFrame) -> list[dict]:
     return rows
 
 
+def lopsided(v: pd.DataFrame) -> dict:
+    """Books reported far more lopsided splits in some seasons, so 90% does not mean the same thing every year.
+    Says which season dominates the 90% group, and repeats the test on each season's own most lopsided tenth."""
+    top = v[v["money"] >= 90]["season"].value_counts()
+    x = v[v["money"] >= v.groupby("season")["money"].transform(lambda s: s.quantile(0.9))]
+    lost = int((x["cover_by"] < 0).sum())
+    return {"season": int(top.index[0]) if len(top) else None, "season_n": int(top.iloc[0]) if len(top) else 0, "all_n": int(top.sum()), **rate_test(lost, len(x))}
+
+
 def slope(v: pd.DataFrame) -> dict:
     """The most sensitive single test: do results drift against a team as more money piles on it?"""
     x, y = v["money"].to_numpy(float), v["cover_by"].to_numpy(float)
@@ -463,7 +472,9 @@ def strange_games(v: pd.DataFrame, top: int = 15) -> list[dict]:
     """Unsupervised outlier search over how each game was bet, how the line moved and how it finished."""
     from sklearn.ensemble import IsolationForest
     d = v.dropna(subset=["move", "p_win"]).copy()
-    X = pd.DataFrame({"money": d["money"], "gap": (d["money"] - d["tickets"]).abs(), "against": d["move"], "miss": -d["cover_by"], "surprise": np.where(d["won"] == 1, 0, d["p_win"])})
+    gap = (d["money"] - d["tickets"]).abs()
+    rank = lambda col: col.groupby(d["season"]).rank(pct=True)     # judged within a season, because splits were reported differently over the years
+    X = pd.DataFrame({"money": rank(d["money"]), "gap": rank(gap), "against": d["move"], "miss": -d["cover_by"], "surprise": np.where(d["won"] == 1, 0, d["p_win"])})
     d["odd"] = -IsolationForest(n_estimators=300, random_state=7).fit(X).score_samples(X)
     d = d[(d["cover_by"] < 0) & (d["money"] >= 65)].nlargest(top, "odd")
     return [{"date": r.date, "home": r.home, "away": r.away, "hs": r.hs, "as": getattr(r, "as_pts"), "team": r.pub_team, "money": r.money, "tickets": r.tickets,
@@ -530,7 +541,7 @@ def run(bios: dict) -> tuple[dict, dict, object, pd.DataFrame, dict]:
     props = prop_results(pf["logs"])
     final, info, v, pred = train_and_score(m)
     n80 = int((v["money"] >= 80).sum())
-    report = {"games": len(m), "from": m["date"].min(), "to": m["date"].max(), "with_splits": len(v), "buckets": bucket_table(v), "slope": slope(v),
+    report = {"games": len(m), "from": m["date"].min(), "to": m["date"].max(), "with_splits": len(v), "buckets": bucket_table(v), "lopsided": lopsided(v), "slope": slope(v),
               "theories": theories(m, pf, props), "model": info, "strange": strange_games(v), "seasons": by_season(m),
               "returns": return_table(pf, props), "star_months": star_months(props), "prop_buckets": prop_buckets(props), "prop_periods": prop_periods(props), "n80": n80, "detectable": detectable(n80), "prop_lines": len(props)}
     return report, lookup_rows(m), final, m, pf

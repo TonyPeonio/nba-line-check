@@ -111,6 +111,14 @@ def test_model_finds_a_planted_fix():
     assert M.rate_test(int((g["cover_by"] > 0).sum()), len(g))["p"] < 0.001
 
 
+def test_lopsided_games_are_judged_within_each_season():
+    # Season one reports 81-100% splits and always covers; season two reports 51-70% and never does.
+    v = pd.DataFrame({"season": [2024] * 20 + [2025] * 20, "money": [*range(81, 101), *range(51, 71)], "cover_by": [1.0] * 20 + [-1.0] * 20})
+    r = M.lopsided(v)
+    assert (r["season"], r["season_n"], r["all_n"]) == (2024, 11, 11)
+    assert r["n"] == 4 and r["k"] == 2, "each season should add its own top tenth"
+
+
 def test_holm_is_stricter_than_raw():
     t = [{"p": 0.01}, {"p": 0.04}, {"p": 0.5}]
     M.holm(t)

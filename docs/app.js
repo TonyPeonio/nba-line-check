@@ -285,13 +285,14 @@ function renderMarket(m, look) {
   const T = theories, top = m.buckets[m.buckets.length - 1], star = T.propstar, model = m.model, best = model.scores[model.best];
   const gameKeys = ["money90", "money80", "upset90", "reverse", "showcase", "overs"], hits = gameKeys.filter((k) => T[k] && T[k].verdict === "yes");
   const starHolds = star && star.verdict === "yes";
+  const L = m.lopsided, oneSeason = L.season_n > L.all_n * 0.6, seasonName = (y) => `${y - 1}-${String(y).slice(2)}`;
   const headline = (hits.length ? "Some game bets do lean against the crowd." : "Game lines show no sign of being rigged against the crowd.") + (starHolds ? " Star player overs are a different story." : "");
 
   const hero = block(headline,
     h("div", { class: "hero" },
       h("div", { class: "stat" + (T.money90.verdict === "yes" ? " found" : "") }, h("div", { class: "big" }, pct(1 - top.rate)),
         h("p", {}, `How often a team lost the bet when 90% or more of the money was on it (${num(top.n - top.k)} of ${num(top.n)}). A coin flip is 50%.`),
-        h("p", { class: "muted small" }, `Those teams lost the game outright ${pct(top.lost)} of the time. The odds expected ${pct(top.lost_expected)}.`)),
+        h("p", { class: "muted small" }, `Those teams lost the game outright ${pct(top.lost)} of the time. The odds expected ${pct(top.lost_expected)}.${oneSeason ? ` ${num(L.season_n)} of the ${num(L.all_n)} games are from ${seasonName(L.season)}.` : ""}`)),
       star && h("div", { class: "stat" + (starHolds ? " found" : "") }, h("div", { class: "big" }, pct(star.rate)),
         h("p", {}, `How often the over hit on star points lines of 24.5 and up, in ${num(star.n)} tries. The prices implied ${pct(star.expect)}.`),
         h("p", { class: "muted small" }, `Betting every one of those overs ${star.ret_over < 0 ? "lost" : "made"} about $${Math.abs(star.ret_over * 100).toFixed(0)} per $100. Taking every under ${Math.abs(star.ret_under) < 0.05 ? "came close to breaking even" : star.ret_under > 0 ? `made about $${(star.ret_under * 100).toFixed(0)}` : `lost about $${(-star.ret_under * 100).toFixed(0)}`}.`))),
@@ -302,6 +303,7 @@ function renderMarket(m, look) {
   const buckets = m.buckets.map((b) => ({ ...b, rate: 1 - b.rate, lo: 1 - b.hi, hi: 1 - b.lo }));
   const crowd = block("Does piling on more money make a team lose?",
     dotChart({ title: "How often the crowd's team lost the bet", rows: buckets, value: (r) => r.rate, lo: (r) => r.lo, hi: (r) => r.hi, ref: 0.5, refName: "Coin flip", color: "var(--s1)", unit: "lost the bet", axis: "Share of the spread money on that team" }),
+    h("p", {}, `${oneSeason ? `Money was reported as far more one-sided in ${seasonName(L.season)}, so that season fills the last row. ` : ""}Taking the most one-sided tenth of games from every season instead, the crowd's team lost the bet ${pct(L.rate)} of ${num(L.n)} times.`),
     h("p", { class: "muted small" }, `If books were fixing even ${Math.ceil(m.detectable * 100)}% of games with 80% or more on one side, a sample of ${num(m.n80)} would very likely show it. A handful of fixed games would not show up here.`));
   const props = m.prop_buckets.length > 1 && block(starHolds ? "The bigger the star, the worse the over" : "Player overs by size of the line",
     dotChart({ title: "How often points overs hit", rows: m.prop_buckets, value: (r) => r.rate, lo: (r) => r.lo, hi: (r) => r.hi, ref: m.prop_buckets.reduce((a, r) => a + r.expect * r.n, 0) / m.prop_buckets.reduce((a, r) => a + r.n, 0), refName: "What the prices implied", color: "var(--s2)", unit: "went over", axis: "Opening points line" }),
@@ -355,7 +357,7 @@ function renderMarket(m, look) {
       row("Where the numbers come from", "Scores, injuries, rosters and player lines from ESPN. Betting splits from Action Network. Referees from NBA.com. Weather from Open-Meteo. Lines for 2011 to 2022 from an open archive on GitHub."),
       row("What a betting split is", "The share of bets and money that a group of sportsbooks reports. It is a sample of the market, and sportsbooks choose what they share."),
       row("What it cannot see", "Who placed a bet, private messages, or a single player easing off. It can find patterns, not motives."),
-      row("Opening lines", "For 2023-24 they come from a different sportsbook, so line movement that season is less exact.")));
+      row("Opening lines", "For 2023-24 they are the middle number across the sportsbooks ESPN has on file, so line movement that season is less exact.")));
 
   $("#market").replaceChildren(...[hero, calc, crowd, props, board, back, ml, tonight, long, strange, proven, how].filter(Boolean));
 }

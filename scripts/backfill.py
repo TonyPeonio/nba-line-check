@@ -11,6 +11,7 @@ raw_dir may hold already downloaded responses (an_raw/YYYYMMDD.json.gz, ref_raw/
 import datetime as dt
 import gzip
 import json
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -103,29 +104,29 @@ def openers():
     def one(eid):
         j = h.get_json(f"{h.CORE}/events/{eid}/competitions/{eid}/odds", missing_ok=True) or {}
         items = {str(x["provider"]["id"]): x for x in j.get("items") or []}
-        for book in ("58", "40", "47", "45", "52", "50"):
-            x = items.get(book)
-            sp = num(x, "homeTeamOdds", "open", "pointSpread", "american") if x else None
-            if sp is not None and abs(sp) <= 30:
-                return eid, sp, num(x, "open", "total", "american")
-        return eid, None, None
+        # Any single book has some junk openers in this archive, so take the middle value across books (each company once).
+        books = [items[b] for b in ("58", "40", "47", "45", "50", "41", "53", "36") if b in items]
+        sp = [v for v in (num(x, "homeTeamOdds", "open", "pointSpread", "american") for x in books) if v is not None and abs(v) <= 30]
+        tot = [v for v in (num(x, "open", "total", "american") for x in books) if v is not None and 180 <= v <= 280]
+        mid = lambda v: round(statistics.median(v) * 2) / 2 if v else None
+        return eid, mid(sp), mid(tot), len(sp)
 
     def grab(ids):
         got, bad = h.pool(one, ids, 8)
         assert len(bad) < 0.02 * len(ids) + 1, bad[:3]
-        return {e: (s, t) for e, s, t in got}
+        return {e: (s, t, n) for e, s, t, n in got}
 
     both = m[(m["season"] == 2025) & m["sp_open"].notna()].sample(100, random_state=3)
     chk = grab(list(both["eid"]))
     gap = pd.Series([abs(chk[e][0] - s) for e, s in zip(both["eid"], both["sp_open"]) if chk[e][0] is not None])
     print(f"agreement on {len(gap)} shared games: same {(gap == 0).mean():.0%}, within 1 point {(gap <= 1).mean():.0%}, biggest gap {gap.max()}")
-    need = m[m["sp_open"].isna() & (m["season"] == 2024)]
+    need = m[m["season"] == 2024]      # the main source has no openers at all for this season
     got = grab(list(need["eid"]))
     for i in need.index:
-        s, t = got.get(m.at[i, "eid"], (None, None))
+        s, t, n = got.get(m.at[i, "eid"], (None, None, 0))
         if s is not None:
-            m.at[i, "sp_open"] = s
-        if t is not None and 180 <= t <= 280 and pd.isna(m.at[i, "tot_open"]):
+            m.at[i, "sp_open"] = None if n == 1 and abs(s - m.at[i, "sp_close"]) >= 8 else s      # one book, far from the close: junk
+        if t is not None:
             m.at[i, "tot_open"] = t
     h.save(m, h.MARKET, h.MARKET_COLS, ["id"], ["start", "id"])
     print("filled spreads", len(need) - m.loc[need.index, "sp_open"].isna().sum(), "totals", len(need) - m.loc[need.index, "tot_open"].isna().sum(), "of", len(need))
