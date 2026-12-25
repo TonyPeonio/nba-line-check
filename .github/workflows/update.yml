@@ -3,7 +3,7 @@ name: Update site
 # Collects fresh data, re-tests the theories, retrains the model, checks the result and publishes the page.
 on:
   schedule:
-    - cron: "17 0-6,13-23 * * *"   # hourly, about 8am to 2am US Eastern
+    - cron: "7,22,37,52 * * * *"   # GitHub skips many timed runs, so offer plenty; the check below keeps updates about 40+ minutes apart
   workflow_dispatch:
   push:
     branches: [main]
@@ -18,7 +18,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.age.outputs.due }}
+    steps:
+      - id: age
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          due=true
+          if [ "$EVENT" = schedule ]; then
+            last=$(curl -sf -m 20 "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/data/status.json" | jq -r .updated) || last=
+            if [ -n "$last" ] && [ $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 2400 ]; then due=false; fi
+          fi
+          echo "last update: ${last:-not checked}, due: $due"
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+
   update:
+    needs: check
+    if: needs.check.outputs.due == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
