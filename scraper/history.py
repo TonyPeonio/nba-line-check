@@ -13,7 +13,7 @@ import datetime as dt
 
 import pandas as pd
 
-from .common import (BY_AN, BY_ESPN, BY_NBA, ET, HISTORY, TEAMS, et_date, get_json, now_utc, parse_time, season_of)
+from .common import (BY_AN, BY_ESPN, BY_NBA, ET, HISTORY, et_date, get_json, now_utc, parse_time, season_of)
 
 SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 WEB = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba"

@@ -51,6 +51,10 @@ jobs:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Fetch the page as it is now, whose forecasts stay if the weather service is busy
+        run: |
+          mkdir -p docs/data
+          curl -sf -m 20 -o docs/data/facts.json "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/data/facts.json" || echo "no earlier page"
       - name: Collect data and rebuild the page's numbers
         run: python -m scraper.run
       - name: Check the result before publishing

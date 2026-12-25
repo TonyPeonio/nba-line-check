@@ -71,11 +71,22 @@ def place(home: str, neutral: bool, city: str | None):
     return CITIES.get(city) or (_look_up(city) if city else None)
 
 
-def at_tipoff(lat: float, lon: float, start: str) -> dict | None:
+def forecasts(games: list[tuple]) -> dict:
+    """{eid: conditions} for (eid, place, start). One request covers every arena, because the service limits how many it answers."""
+    spots = sorted({p[:2] for _, p, _ in games})
+    if not spots:
+        return {}
+    j = get_json(FORECAST, {"latitude": ",".join(str(a) for a, _ in spots), "longitude": ",".join(str(b) for _, b in spots), "timezone": "UTC", "past_days": 1,
+                            "forecast_days": 10, "hourly": "temperature_2m,snowfall,wind_speed_10m,wind_gusts_10m,weather_code", **UNITS}, timeout=40)
+    j = j if isinstance(j, list) else [j]
+    if len(j) != len(spots):
+        raise SourceError(f"forecast: asked for {len(spots)} places, got {len(j)}")
+    hourly = {s: x["hourly"] for s, x in zip(spots, j)}
+    return {eid: at_tipoff(hourly[p[:2]], start) for eid, p, start in games}
+
+
+def at_tipoff(h: dict, start: str) -> dict | None:
     """Conditions around tip-off plus the snow and wind over the 24 hours before it, when teams travel."""
-    j = get_json(FORECAST, {"latitude": lat, "longitude": lon, "timezone": "UTC", "past_days": 1, "forecast_days": 10,
-                            "hourly": "temperature_2m,snowfall,wind_speed_10m,wind_gusts_10m,weather_code", **UNITS})
-    h = j["hourly"]
     tip = parse_time(start).replace(minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M")
     if tip not in h["time"]:
         return None

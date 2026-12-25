@@ -7,7 +7,7 @@ import re
 import pandas as pd
 
 from . import learn, weather
-from .common import BY_ESPN, ET, TEAMS, get_json, miles, parse_time, season_of
+from .common import BY_ESPN, ET, SITE_DATA, TEAMS, get_json, miles, parse_time, read_json, season_of
 from .history import (MARKET_COLS, REFS, REF_COLS, SITE, fetch_market_day, load, market_rows, month_events, pool, ref_key,
                       prop_rows, ref_rows)
 
@@ -308,10 +308,13 @@ def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict],
     log("player lines tonight", not bad, bad)
     props = dict(got)
     spots = {g["eid"]: weather.place(g["home"], g["neutral"], g["city"]) for g in games}
-    got, bad = pool(lambda g: (g["eid"], weather.at_tipoff(*spots[g["eid"]][:2], g["start"])), [g for g in games if spots[g["eid"]]], 4)
-    bad += [(g["eid"], f"could not find {g['city']}") for g in games if not spots[g["eid"]]]
+    bad = [(g["eid"], f"could not find {g['city']}") for g in games if not spots[g["eid"]]]
+    try:
+        sky = weather.forecasts([(g["eid"], spots[g["eid"]], g["start"]) for g in games if spots[g["eid"]]])
+    except RuntimeError as exc:      # keep the forecasts already on the page
+        bad.append(exc)
+        sky = {g["eid"]: g.get("weather") for g in (read_json(SITE_DATA / "facts.json", {}) or {}).get("games", [])}
     log("weather", not bad, bad)
-    sky = dict(got)
     by_team: dict[str, list] = {}
     for p in roster:
         by_team.setdefault(p["team"], []).append(p)

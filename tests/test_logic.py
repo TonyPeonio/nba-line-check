@@ -258,6 +258,28 @@ def test_an_unknown_city_gets_no_borrowed_weather_or_miles(monkeypatch):
     assert weather.place("NY", True, "Paris")[2] == "Europe/Paris", "known neutral cities need no lookup"
 
 
+def test_one_request_brings_every_forecast(monkeypatch):
+    asked = []
+
+    def fake(url, params, **k):
+        asked.append(params)
+        hours = [f"2026-11-{d:02d}T{t:02d}:00" for d in (12, 13) for t in range(24)]
+        return [{"hourly": {"time": hours, "temperature_2m": [float(lat[:2])] * 48, "snowfall": [0.1] * 48, "wind_speed_10m": [5.0] * 48, "wind_gusts_10m": [9.0] * 48, "weather_code": [0] * 48}}
+                for lat in params["latitude"].split(",")]
+    monkeypatch.setattr(weather, "get_json", fake)
+    ny, la = weather.place("NY", False, None), weather.place("LAL", False, None)
+    r = weather.forecasts([("a", ny, "2026-11-13T20:10Z"), ("b", la, "2026-11-13T21:00Z"), ("c", ny, "2026-11-13T22:00Z")])
+    assert len(asked) == 1 and (r["a"]["temp"], r["b"]["temp"], r["c"]["temp"]) == (40, 34, 40) and r["a"]["snow"] == 2.5 and r["a"]["harsh"]
+
+
+def test_a_busy_weather_service_leaves_the_last_forecast(monkeypatch, tmp_path):
+    (tmp_path / "facts.json").write_text('{"games": [{"eid": "g", "weather": {"temp": 50, "harsh": false}}]}', encoding="utf-8")
+    monkeypatch.setattr(facts, "SITE_DATA", tmp_path)
+    monkeypatch.setattr(weather, "place", lambda *a: (40.0, -74.0, "America/New_York", 10))
+    card, status = outage(monkeypatch, OUT)
+    assert card["weather"]["temp"] == 50 and not status["weather"]
+
+
 def test_before_the_season_nobody_played_last_game(monkeypatch):
     card, _ = outage(monkeypatch, OUT, played=False)
     assert card["out"][0]["missed"] is None and card["out"][0]["old_avg"]
