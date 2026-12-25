@@ -6,7 +6,7 @@ import re
 
 import pandas as pd
 
-from . import weather
+from . import learn, weather
 from .common import BY_ESPN, ET, TEAMS, get_json, miles, now_utc, parse_time, season_of
 from .history import (MARKET_COLS, PROP_COLS, REFS, REF_COLS, SITE, fetch_market_day, load, market_rows, month_events, pool,
                       prop_rows, ref_rows)
@@ -273,8 +273,8 @@ def betting(row: dict | None) -> dict | None:
     return b
 
 
-def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict], pd.DataFrame]:
-    """Returns the game cards and the raw betting rows for the model's tonight list."""
+def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict], pd.DataFrame, pd.DataFrame, list[dict]]:
+    """Returns the game cards, then what the models need for tonight: betting rows, officials and player lines."""
     logs = frames["logs"]
     season = season_of(now.astimezone(ET).date().isoformat())
     avg = averages(logs, season)
@@ -291,7 +291,8 @@ def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict],
     got, bad = pool(ref_rows, [d for d in dates if d <= (now.astimezone(ET).date() + dt.timedelta(days=1)).isoformat()], 2)
     log("tonight's referees", not bad, bad)
     refs = {(r["date"], r["home"], r["away"]): [r[f"ref{i}"] for i in (1, 2, 3) if r[f"ref{i}"]] for x in got for r in x}
-    records = ref_records(m)
+    crews = pd.DataFrame([r for x in got for r in x]).reindex(columns=REF_COLS)
+    records = ref_records(learn.all_games(m))
     teams = sorted({t for g in games for t in (g["home"], g["away"])})
     got, bad = pool(lambda t: (t, news(t)), teams, 5)
     log("team news", len(bad) <= len(teams) // 4, bad)
@@ -355,13 +356,18 @@ def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict],
                     betting=betting(row), refs=[{"name": r, **(records.get(r) or {"n": 0, "over": None})} for r in crew],
                     news=[{**n, "team": t} for t in (away, home) for n in stories.get(t, [])], live=g["state"])
         card["missing_pts"] = {t: round(sum(p["pts"] or 0 for p in out if p["team"] == t and p["status"] == "Out" and p["role"] != "depth"), 1) for t in (home, away)}
-        card["stars"] = sorted(({"name": p["name"], "team": p["team"], "line": v["last"] or v["open"], "avg": avg[p["pid"]]["pts"]}
+        card["stars"] = sorted(({"pid": p["pid"], "name": p["name"], "team": p["team"], "line": v["last"] or v["open"], "avg": avg[p["pid"]]["pts"]}
                                 for p in by_team.get(home, []) + by_team.get(away, [])
                                 for v in [(props.get(g["eid"]) or {}).get((p["pid"], "pts"))] if v and (v["last"] or v["open"] or 0) >= 24.5 and p["pid"] in avg),
                                key=lambda x: -x["line"])
         card["top"] = standouts(card)
         cards.append(card)
-    return cards, pd.DataFrame(rows).reindex(columns=MARKET_COLS)
+    side = {p["pid"]: (p["team"], p["name"]) for p in roster}
+    out_now = {g["eid"]: {p["pid"] for p in c["out"] if p["status"] == "Out"} for g, c in zip(games, cards)}
+    tonight = [{**r, "season": season, "team": side[pid][0], "name": side[pid][1], "opp": g["away"] if side[pid][0] == g["home"] else g["home"]}
+               for g in games if g["state"] == "pre" for (pid, _), r in (props.get(g["eid"]) or {}).items()
+               if pid in side and side[pid][0] in (g["home"], g["away"]) and pid not in out_now[g["eid"]]]
+    return cards, pd.DataFrame(rows).reindex(columns=MARKET_COLS), crews, tonight
 
 
 def regular_or(logs: pd.DataFrame, pid: str) -> pd.DataFrame:

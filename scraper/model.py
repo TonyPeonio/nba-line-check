@@ -8,16 +8,15 @@ Ground rules, so the page never claims more than the data shows:
 from __future__ import annotations
 
 import math
-import warnings
 
 import numpy as np
 import pandas as pd
 
+from . import learn
 from .common import HISTORY, wilson
 from .history import LOG_COLS, LOGS, MARKET, MARKET_COLS, PROP_COLS, PROPS, REF_COLS, REFS, load
 
-BREAK_EVEN = 110 / 210  # win rate needed to profit at the usual -110 price
-WEATHER = HISTORY / "weather.csv"
+WEATHER, CAREERS = HISTORY / "weather.csv", HISTORY / "careers.csv"
 
 
 # ---------- preparation ----------
@@ -105,9 +104,8 @@ def holm(tests: list[dict]) -> None:
 
 # ---------- player effects ----------
 
-def player_frames(m: pd.DataFrame, bios: dict) -> dict:
-    """How players score against former teams and in the first game after sitting out."""
-    logs = load(LOGS, LOG_COLS)
+def player_frames(m: pd.DataFrame, bios: dict, logs: pd.DataFrame, careers: pd.DataFrame | None = None) -> dict:
+    """How players score against former teams and in the first game after sitting out. `m` is the schedule."""
     if logs.empty:
         return {"old_team": pd.DataFrame(), "back": pd.DataFrame(), "logs": logs}
     logs = logs.sort_values(["pid", "date", "eid"]).reset_index(drop=True)
@@ -119,7 +117,10 @@ def player_frames(m: pd.DataFrame, bios: dict) -> dict:
     logs["diff"], logs["diff_min"] = logs["pts"] - logs["usual"], logs["min"] - logs["usual_min"]
 
     # Former team: a stint there that began before this game while playing for someone else now.
-    first_seen = logs.groupby(["pid", "team"])["date"].min().to_dict()
+    seen = logs[["pid", "team", "date"]]
+    if careers is not None and len(careers):
+        seen = pd.concat([seen, careers[["pid", "team", "date"]]])
+    first_seen = seen.groupby(["pid", "team"])["date"].min().to_dict()
     stints = {p: b["stints"] for p, b in bios.items()}
 
     def former(pid, team, opp, date, season):
@@ -129,17 +130,18 @@ def player_frames(m: pd.DataFrame, bios: dict) -> dict:
             return True
         return any(s["team"] == opp and s["start"] < season - 1 for s in stints.get(pid, []))
 
-    logs["former"] = [former(*k) for k in zip(logs["pid"], logs["team"], logs["opp"], logs["date"], logs["season"])]
+    lists = {c: logs[c].astype(object).tolist() for c in ("pid", "team", "opp", "date", "season")}      # plain lists loop far faster than columns
+    logs["former"] = [former(*k) for k in zip(*lists.values())]
 
     # Team games missed between two appearances for the same team in the same season.
     sched: dict[tuple, list] = {}
-    for d, s, h, a in zip(m["date"], m["season"], m["home"], m["away"]):
+    for d, s, h, a in zip(*(m[c].astype(object).tolist() for c in ("date", "season", "home", "away"))):
         for t in (h, a):
             sched.setdefault((t, int(s)), []).append(d)
     pos = {k: {d: i for i, d in enumerate(sorted(set(v)))} for k, v in sched.items()}
-    prev = logs.groupby(["pid", "season", "team"])["date"].shift(1)
+    prev = logs.groupby(["pid", "season", "team"])["date"].shift(1).astype(object).tolist()
     missed = []
-    for t, s, d, p in zip(logs["team"], logs["season"], logs["date"], prev):
+    for t, s, d, p in zip(lists["team"], lists["season"], lists["date"], prev):
         at = pos.get((t, int(s)), {})
         missed.append(at[d] - at[p] - 1 if isinstance(p, str) and d in at and p in at else -1)
     logs["missed"] = missed
@@ -147,20 +149,20 @@ def player_frames(m: pd.DataFrame, bios: dict) -> dict:
     return {"old_team": regular[regular["former"]], "back": regular[regular["missed"] >= 1], "logs": logs, "regular": regular}
 
 
-def prop_results(logs: pd.DataFrame) -> pd.DataFrame:
-    p = load(PROPS, PROP_COLS)
+def prop_results(logs: pd.DataFrame, p: pd.DataFrame) -> pd.DataFrame:
+    """Each main player line next to what the player did. Alternate lines at long odds are left out."""
     if p.empty or logs.empty:
         return pd.DataFrame(columns=["stat", "open", "actual"])
     long = logs.melt(id_vars=["pid", "eid"], value_vars=["pts", "reb", "ast"], var_name="stat", value_name="actual")
     d = p.merge(long, on=["pid", "eid", "stat"], how="inner").dropna(subset=["open", "actual"])
-    d = d[d["open"] != d["actual"]].copy()
+    d = d[d["open"] != d["actual"]].reset_index(drop=True)
     d["over"] = (d["actual"] > d["open"]).astype(int)
     a, b = implied(d["px_over"]), implied(d["px_under"])
     d["fair"] = np.where((a + b > 1) & (a + b < 1.2), a / (a + b), np.nan)     # over's chance once the book's cut is removed
     pay = np.where(d["px_over"] < 0, -100 / d["px_over"], d["px_over"] / 100)
     payu = np.where(d["px_under"] < 0, -100 / d["px_under"], d["px_under"] / 100)
     d["ret_over"], d["ret_under"] = np.where(d["over"] == 1, pay, -1.0), np.where(d["over"] == 0, payu, -1.0)
-    return d
+    return d[d["fair"].between(*learn.MAIN_LINE)].reset_index(drop=True)
 
 
 def prop_test(d: pd.DataFrame) -> dict:
@@ -224,7 +226,54 @@ def star_months(props: pd.DataFrame) -> list[dict]:
 
 # ---------- theories ----------
 
-def theories(m: pd.DataFrame, pf: dict, props: pd.DataFrame) -> list[dict]:
+def referees(g: pd.DataFrame, refs: pd.DataFrame, least: int = 150) -> dict | None:
+    """Do some referees' games run over more than luck allows? Compared within each season, since scoring changes over the years."""
+    d = refs.merge(g.dropna(subset=["tot_close", "points"])[["date", "home", "away", "season", "type", "extra"]], on=["date", "home", "away"])
+    d = d[d["extra"] != 0].reset_index(drop=True)
+    if d.empty:
+        return None
+    over = (d["extra"] > 0).astype(float)
+    base = over.groupby([d["season"], d["type"]]).transform("mean")
+    d["odd"], d["var"], d["pts"] = over - base, base * (1 - base), d["extra"] - d["extra"].groupby([d["season"], d["type"]]).transform("mean")
+    lng = d.melt(id_vars=["odd", "var", "pts"], value_vars=["ref1", "ref2", "ref3"], value_name="ref").dropna(subset=["ref"])
+    r = lng.groupby("ref").agg(n=("odd", "size"), odd=("odd", "sum"), var=("var", "sum"), pts=("pts", "sum"))
+    r = r[r["n"] >= least]
+    k = len(r)
+    if k < 10:
+        return None
+    ratio = float((r["odd"] ** 2 / r["var"]).mean())
+    z = (ratio ** (1 / 3) - (1 - 2 / (9 * k))) / math.sqrt(2 / (9 * k))
+    points = float((r["pts"] ** 2 / r["n"]).mean() / d["pts"].var())
+    return {"n": len(d), "refs": k, "ratio": ratio, "lo": None, "hi": None, "p": 0.5 * math.erfc(z / math.sqrt(2)),
+            "typical": math.sqrt(max(0.0, points - 1) * d["pts"].var() / r["n"].median()), "from": d["date"].min()}
+
+
+def near_misses(g: pd.DataFrame, least: float = 10) -> tuple[dict, dict]:
+    """Big favourites: wins that fell short of the spread against wins that beat it by the same distance (Wolfers' test)."""
+    d = g[(g["sp_close"].abs() >= least) & g["margin"].notna()]
+    line, won_by = d["sp_close"].abs(), np.where(d["sp_close"] < 0, d["margin"], -d["margin"])
+    short, past = (won_by > 0) & (won_by < line), (won_by > line) & (won_by < 2 * line)
+    dec = won_by != line
+    return rate_test(int(short.sum()), int(short.sum() + past.sum())), rate_test(int((won_by > line).sum()), int(dec.sum()))
+
+
+def facing_elimination(g: pd.DataFrame) -> pd.Series:
+    """How far teams one loss from going home finished past the spread. Game 7 is left out: both teams face it."""
+    wins: dict[tuple, dict] = {}
+    out = []
+    for r in g[g["type"] == "post"].itertuples():
+        w = wins.setdefault((r.season, *sorted((r.home, r.away))), {r.home: 0, r.away: 0})
+        for team, other, side in ((r.home, r.away, 1), (r.away, r.home, -1)):
+            if w[other] == 3 and w[team] < 3:
+                out.append(side * r.cover)
+        if r.margin == r.margin:
+            w[r.home if r.margin > 0 else r.away] += 1
+    x = pd.Series(out, dtype=float).dropna()
+    return x[x != 0]
+
+
+def theories(m: pd.DataFrame, g: pd.DataFrame, pf: dict, props: pd.DataFrame) -> list[dict]:
+    """`m` has the betting splits (since 2023); `g` has every game with a line since 2011."""
     v = public_view(m)
     v = v[v["cover_by"] != 0]
     out = []
@@ -276,19 +325,17 @@ def theories(m: pd.DataFrame, pf: dict, props: pd.DataFrame) -> list[dict]:
         add("propstar", "player", "Star overs lose because everyone bets them",
             "Points lines of 24.5 and up, opening number and price", prop_test(x), what="went over")
 
-    r = load(REFS, REF_COLS).merge(t[["date", "home", "away", "points", "tot_close"]], on=["date", "home", "away"])
-    if len(r):
-        r["over"] = (r["points"] > r["tot_close"]).astype(int)
-        lng = r.melt(id_vars=["over"], value_vars=["ref1", "ref2", "ref3"], value_name="ref").dropna(subset=["ref"])
-        g = lng.groupby("ref")["over"].agg(["sum", "size"])
-        g = g[g["size"] >= 60]
-        base = lng["over"].mean()
-        z2 = (g["sum"] - g["size"] * base) ** 2 / (g["size"] * base * (1 - base))
-        chi, k = float(z2.sum()), len(g)
-        z = ((chi / k) ** (1 / 3) - (1 - 2 / (9 * k))) / math.sqrt(2 / (9 * k)) if k else 0
-        add("refs", "market", "Some referees swing games to the over or the under",
-            "Spread between referees compared with what luck alone produces", {"n": int(g["size"].sum()), "refs": k, "ratio": chi / k if k else 1,
-            "lo": None, "hi": None, "p": 0.5 * math.erfc(z / math.sqrt(2))}, kind="spread", sign=1)
+    r = referees(g, load(REFS, REF_COLS))
+    if r:
+        add("refs", "market", "Some referees swing games to the over or the under", f"Every referee with 150 or more games since {r['from'][:4]}, compared with what luck alone produces",
+            r, kind="spread", sign=1, note="Referees call games differently, and more fouls mean more free throws. That is a style, not proof of a fix.")
+    short, covered = near_misses(g)
+    add("easeoff", "market", "Big favorites let up, so they win but miss the spread", "Favorites of 10 or more: wins short of the spread, against wins past it by the same distance",
+        short, sign=1, what="fell short of the spread",
+        note=f"Resting starters in a blowout would cause this without any fix. These teams still covered {covered['rate']:.0%} of {covered['n']:,} games{', so betting against them does not pay' if 1 - covered['rate'] < learn.BREAK_EVEN else ''}." if covered["n"] else "")
+    x = facing_elimination(g)
+    add("series", "market", "The league stretches out playoff series", "Teams one loss from going home (before Game 7), against the closing spread",
+        rate_test(int((x > 0).sum()), len(x)), sign=1, what="covered the spread")
 
     for key, frame, claim, how in (
         ("oldteam", pf.get("old_team"), "Players step up against their old team", "Points against a former team, minus the same player's average in every other game that season"),
@@ -297,11 +344,11 @@ def theories(m: pd.DataFrame, pf: dict, props: pd.DataFrame) -> list[dict]:
             mins = mean_test(frame["diff_min"], frame["pid"])
             add(key, "player", claim, how, mean_test(frame["diff"], frame["pid"]), kind="mean", sign=1, minutes=mins["mean"])
 
-    b2b = schedule_spots(m)
+    b2b = schedule_spots(g)
     x = b2b[b2b["tired"] & (b2b["cover_by"] != 0)]
     add("tired", "situation", "Tired teams lose the bet", "Played last night while the opponent rested, against the closing spread",
         rate_test(int((x["cover_by"] > 0).sum()), len(x)), what="covered the spread")
-    wx = weather_games(m)
+    wx = weather_games(g)
     if len(wx):
         x = wx[(wx["points"] != wx["tot_close"])]
         add("weather", "situation", "Bad weather outside changes the game", "Snow, a cold snap or high wind in the arena's city that day, against the closing total",
@@ -313,7 +360,7 @@ def theories(m: pd.DataFrame, pf: dict, props: pd.DataFrame) -> list[dict]:
         if q["n"] < 100:
             q["verdict"] = "small"
         elif q["p_adj"] < 0.05:
-            q["verdict"] = "opposite" if not right_way else "slight" if q["kind"] == "rate" and abs(size) < 0.02 else "yes"
+            q["verdict"] = "opposite" if not right_way else "slight" if abs(size) < {"rate": 0.02, "mean": 0.5}.get(q["kind"], 0) else "yes"
         else:
             q["verdict"] = "no"
     return out
@@ -345,96 +392,40 @@ def weather_games(m: pd.DataFrame) -> pd.DataFrame:
 
 # ---------- machine learning ----------
 
-FEATURES = ["money", "tickets", "gap", "line", "abs_line", "move", "pub_home", "tot_close", "tot_move", "mon_over", "slate",
-            "showcase", "playoffs", "ml_money", "edge_ml"]
-FEATURE_NAMES = {"money": "Share of money", "tickets": "Share of bets", "gap": "Money minus bets", "line": "Spread of the popular team",
-                 "abs_line": "Size of the spread", "move": "Line movement", "pub_home": "Popular team at home", "tot_close": "Total points line",
-                 "tot_move": "Total movement", "mon_over": "Money on the over", "slate": "Games that night", "showcase": "National TV",
-                 "playoffs": "Playoffs", "ml_money": "Money on them to win", "edge_ml": "Odds vs spread mismatch"}
+def study(g: pd.DataFrame, props: pd.DataFrame, logs: pd.DataFrame) -> tuple[dict, dict]:
+    """Scores every model on games it had not seen, then fits the final versions for tonight."""
+    month, f = g["date"].str[:7], learn.game_inputs(g)
+    spread, total = (g["cover"].clip(-25, 25), g["cover"].notna()), (g["extra"].clip(-35, 35), g["extra"].notna())
+    guess_s = learn.walk_forward(f[learn.SPREAD_IN], spread[0], month, learn._ridge, "2014-10", spread[1])
+    guess_t = learn.walk_forward(f[learn.TOTAL_IN], total[0], month, learn._ridge, "2014-10", total[1])
+    c = learn.crowd_inputs(g, f, guess_s)
+    known, crowd_in = c["lost"].notna(), c.drop(columns="lost")
+    guess_c = learn.walk_forward(crowd_in, c["lost"].fillna(0), month, lambda: learn._logit(0.001), "2024-03", known)
+    result = np.where(known, c["lost"] - 0.5, np.nan)
+    info = {"exam": learn.EXAM, "break_even": learn.BREAK_EVEN, "games": int(g["cover"].notna().sum()), "since": g["date"].min(),
+            "lines": {"spread": learn.line_record(guess_s, g["cover"], g["date"], learn.SPREAD_SD), "total": learn.line_record(guess_t, g["extra"], g["date"], learn.TOTAL_SD),
+                      "crowd": learn.line_record(guess_c - 0.5, result, g["date"], 1 / math.sqrt(2 * math.pi))}}
+    fitted = {"total": learn.fit(f.loc[total[1], learn.TOTAL_IN], total[0][total[1]], learn._ridge)}
+    if len(props):
+        d = learn.prop_inputs(props, learn.player_form(logs), g)
+        d = d[d["usable"]].reset_index(drop=True)
+        p = learn.walk_forward(d[learn.PROP_IN], d["over"], learn.quarter(d["date"]), learn.Blend, "2023Q4")
+        info["props"], info["over_table"] = learn.prop_record(d, p), over_table(d)
+        fitted["props"] = learn.fit(d[learn.PROP_IN], d["over"], learn.Blend)
+    return info, fitted
 
 
-def features(v: pd.DataFrame) -> pd.DataFrame:
-    f = pd.DataFrame(index=v.index)
-    f["money"], f["tickets"], f["gap"] = v["money"], v["tickets"], v["money"] - v["tickets"]
-    f["line"], f["abs_line"], f["move"] = v["line"], v["line"].abs(), v["move"]
-    f["pub_home"], f["tot_close"], f["tot_move"] = v["pub_home"], v["tot_close"], v["tot_close"] - v["tot_open"]
-    f["mon_over"], f["slate"], f["showcase"] = v["mon_over"], v["slate"], v["showcase"].astype(int)
-    f["playoffs"] = (v["type"] == "post").astype(int)
-    f["ml_money"] = np.where(v["pub_home"] == 1, v["mlmon_home"], 100 - v["mlmon_home"])
-    f["edge_ml"] = v["p_win"] - 1 / (1 + np.exp(0.148 * v["line"]))   # moneyline win chance minus the chance the spread implies
-    return f[FEATURES].astype(float)
-
-
-def _models():
-    from sklearn.ensemble import HistGradientBoostingClassifier
-    from sklearn.impute import SimpleImputer
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
-    return {
-        "simple": lambda: make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), LogisticRegression(C=0.05, max_iter=2000)),
-        "trees": lambda: HistGradientBoostingClassifier(max_iter=120, learning_rate=0.04, max_leaf_nodes=8, min_samples_leaf=60,
-                                                        l2_regularization=5.0, random_state=7),
-    }
-
-
-def walk_forward(v: pd.DataFrame, make, first_test: str = "2024-10-01") -> pd.Series:
-    """Predict each month using only games finished before that month began."""
-    X, y, month = features(v), (v["cover_by"] < 0).astype(int), v["date"].str[:7]
-    pred = pd.Series(np.nan, index=v.index)
-    for mo in sorted(month[v["date"] >= first_test].unique()):
-        train, test = month < mo, month == mo
-        if train.sum() < 500:
-            continue
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            cols = [c for c in FEATURES if X.loc[train, c].nunique() > 1]   # skip inputs with no history yet
-            pred[test] = make().fit(X.loc[train, cols], y[train]).predict_proba(X.loc[test, cols])[:, 1]
-    return pred
-
-
-def score(pred: pd.Series, v: pd.DataFrame) -> dict:
-    """Out-of-sample record of betting whichever side the model preferred, by confidence."""
-    from sklearn.metrics import log_loss, roc_auc_score
-    ok = pred.notna()
-    p, y = pred[ok].to_numpy(), (v.loc[ok, "cover_by"] < 0).astype(int).to_numpy()
-    rng = np.random.default_rng(7)
-    auc = roc_auc_score(y, p)
-    shuffled = [roc_auc_score(rng.permutation(y), p) for _ in range(400)]
-    out = {"n": int(ok.sum()), "from": v.loc[ok, "date"].min(), "to": v.loc[ok, "date"].max(), "auc": auc,
-           "auc_p": (1 + sum(s >= auc for s in shuffled)) / 401, "logloss": log_loss(y, p), "coin": math.log(2), "tiers": []}
-    for label, cut in (("Every game", 0.0), ("Leaning (52.4%+)", BREAK_EVEN - 0.5), ("Confident (55%+)", 0.05)):
-        pick = np.abs(p - 0.5) >= cut
-        right = ((p >= 0.5).astype(int) == y)[pick]
-        n, k = int(pick.sum()), int(right.sum())
-        lo, hi = wilson(k, n)
-        out["tiers"].append({"label": label, "n": n, "k": k, "rate": k / n if n else None, "lo": lo, "hi": hi,
-                             "units": (k * 100 / 110 - (n - k)) if n else 0})
-    return out
-
-
-def train_and_score(m: pd.DataFrame):
-    from sklearn.inspection import permutation_importance
-    v = public_view(m)
-    v = v[v["cover_by"] != 0]
-    scores, preds = {}, {}
-    for name, make in _models().items():
-        preds[name] = walk_forward(v, make)
-        scores[name] = score(preds[name], v)
-    best = min(scores, key=lambda k: scores[k]["logloss"])
-    X, y = features(v), (v["cover_by"] < 0).astype(int)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        final = _models()[best]().fit(X, y)
-        cut = sorted(v["date"])[int(len(v) * 0.75)]
-        probe = _models()["trees"]().fit(X[v["date"] < cut], y[v["date"] < cut])
-        imp = permutation_importance(probe, X[v["date"] >= cut], y[v["date"] >= cut], n_repeats=8, random_state=7, scoring="neg_log_loss")
-    s = scores[best]
-    proven = bool(s["logloss"] < s["coin"] and s["auc_p"] < 0.05 and s["tiers"][1]["lo"] > BREAK_EVEN)
-    rank = sorted(zip(FEATURES, imp.importances_mean, imp.importances_std), key=lambda t: -t[1])
-    info = {"best": best, "scores": scores, "proven": proven, "trained_on": int(len(v)), "break_even": BREAK_EVEN,
-            "importance": [{"name": FEATURE_NAMES[a], "value": b, "sd": c} for a, b, c in rank]}
-    return final, info, v, preds[best]
+def over_table(d: pd.DataFrame) -> list[dict]:
+    """Where overs fall short of their price the most."""
+    rows = []
+    for label, keep in (("Points", d["stat"] == "pts"), ("Rebounds", d["stat"] == "reb"), ("Assists", d["stat"] == "ast"),
+                        ("Line set above the player's usual", d["vs_long"] >= 0.3), ("Line near the player's usual", d["vs_long"].abs() < 0.3),
+                        ("Line set below the player's usual", d["vs_long"] <= -0.3), ("At home", d["at_home"] == 1), ("On the road", d["at_home"] == 0),
+                        ("Playoffs", d["playoffs"] == 1)):
+        x = d[keep]
+        if len(x) >= 300:
+            rows.append({"label": label, **prop_test(x)})
+    return rows
 
 
 # ---------- what the page shows ----------
@@ -482,23 +473,14 @@ def strange_games(v: pd.DataFrame, top: int = 15) -> list[dict]:
             for r in d.rename(columns={"as": "as_pts"}).itertuples()]
 
 
-def by_season(m: pd.DataFrame) -> list[dict]:
+def by_season(g: pd.DataFrame) -> list[dict]:
     """Long view back to 2011: a fixed market should leave favourites or overs lopsided."""
-    f = HISTORY / "archive_2011_2022.csv"
-    cols = ["date", "home", "away", "hs", "as", "sp_open", "sp_close", "tot_open", "tot_close"]
-    d = pd.concat([pd.read_csv(f)[cols], m[cols]]) if f.exists() else m[cols]
-    d = d.dropna(subset=["sp_close", "tot_close"]).copy()
-    y = pd.to_datetime(d["date"])
-    d["season"] = y.dt.year + (y.dt.month >= 8)
-    d.loc[(d["date"] >= "2020-08-01") & (d["date"] <= "2020-10-15"), "season"] = 2020   # the bubble finished the 2019-20 season
-    d["cov"] = d["hs"] - d["as"] + d["sp_close"]
     rows = []
-    for s, x in d.groupby("season"):
-        fav = x[(x["sp_close"] != 0) & (x["cov"] != 0)]
-        k = int((np.sign(-fav["sp_close"]) == np.sign(fav["cov"])).sum())
-        t = x[x["hs"] + x["as"] != x["tot_close"]]
-        o = int((t["hs"] + t["as"] > t["tot_close"]).sum())
-        rows.append({"season": f"{s - 1}-{str(s)[2:]}", "games": len(x), "fav": rate_test(k, len(fav)), "over": rate_test(o, len(t))})
+    for s, x in g.dropna(subset=["cover", "extra"]).groupby("season"):
+        fav = x[(x["sp_close"] != 0) & (x["cover"] != 0)]
+        t = x[x["extra"] != 0]
+        rows.append({"season": f"{s - 1}-{str(s)[2:]}", "games": len(x), "fav": rate_test(int((np.sign(-fav["sp_close"]) == np.sign(fav["cover"])).sum()), len(fav)),
+                     "over": rate_test(int((t["extra"] > 0).sum()), len(t))})
     return rows
 
 
@@ -512,22 +494,49 @@ def lookup_rows(m: pd.DataFrame) -> dict:
     return {"sides": sides, "totals": totals, "from": v["date"].min(), "to": v["date"].max()}
 
 
-def tonight(up: pd.DataFrame, history: pd.DataFrame, final) -> list[dict]:
-    """The model's read on upcoming games, next to what happened in similar past games."""
+def tonight(up: pd.DataFrame, crews: pd.DataFrame, history: pd.DataFrame, fitted: dict) -> list[dict]:
+    """Upcoming games next to what happened in similar past games, with the totals model's read."""
     if up.empty:
         return []
     v, h = public_view(prepare(up)), public_view(history)
-    if v.empty:
-        return []
-    p = final.predict_proba(features(v))[:, 1]
+    g = learn.all_games(pd.concat([history[MARKET_COLS].astype(object), up[MARKET_COLS].astype(object)]))
+    model, cols = fitted["total"]
+    f = learn.game_inputs(g, pd.concat([load(REFS, REF_COLS), crews]).drop_duplicates(["date", "home", "away"], keep="last"))
+    pts = pd.Series(learn.guess(model, f[cols]), index=g["eid"].astype(str))
     out = []
-    for r, q in zip(v.itertuples(), p):
+    for r in v.itertuples():
         like = h[((h["line"] - r.line).abs() <= 2.5) & ((h["money"] - r.money).abs() <= 7.5)]
         dec = like[like["cover_by"] != 0]
+        lean = pts.get(str(r.eid))
+        read = None if lean is None or pd.isna(r.tot_close) else {"total": r.tot_close, "over": bool(lean > 0), "chance": float(learn._chance([lean], learn.TOTAL_SD)[0])}
         out.append({"eid": r.eid, "date": r.date, "home": r.home, "away": r.away, "team": r.pub_team, "money": r.money, "tickets": r.tickets,
-                    "line": r.line, "move": r.move, "p_fail": float(q),
+                    "line": r.line, "move": r.move, "read": read,
                     "like": {"lost": float(1 - like["won"].mean()) if len(like) else None, **rate_test(int((dec["cover_by"] > 0).sum()), len(dec))}})
     return out
+
+
+def tonight_props(lines: list[dict], up: pd.DataFrame, history: pd.DataFrame, logs: pd.DataFrame, fitted: dict) -> dict:
+    """The model's chance of the over on tonight's main lines, for lines still at their opening number."""
+    p = pd.DataFrame(lines)
+    if p.empty or "props" not in fitted:
+        return {}
+    a, b = implied(p["px_over"]), implied(p["px_under"])
+    p["fair"] = np.where((a + b > 1) & (a + b < 1.2), a / (a + b), np.nan)
+    p = p[p["last"].isna() | (p["last"] == p["open"])]
+    if p.empty:
+        return {}
+    coming = p[["pid", "eid", "date", "season", "team", "opp"]].drop_duplicates(["pid", "eid"]).reindex(columns=LOG_COLS)
+    form = learn.player_form(pd.concat([logs[LOG_COLS], coming], ignore_index=True), set(p["pid"]))
+    g = learn.all_games(pd.concat([history[MARKET_COLS].astype(object), up[MARKET_COLS].astype(object)]))
+    d = learn.prop_inputs(p.drop(columns=["date", "season", "team", "opp"]), form, g)
+    d = d[d["usable"]].reset_index(drop=True)
+    if d.empty:
+        return {}
+    model, cols = fitted["props"]
+    d["p"] = learn.guess(model, d[cols])
+    d["v_over"], d["v_under"] = learn.values(d["p"], d["px_over"], d["px_under"])
+    return {(r.eid, r.pid, r.stat): {"line": r.open, "p": float(r.p), "fair": float(r.fair), "px_over": r.px_over, "px_under": r.px_under,
+                                     "v_over": float(r.v_over), "v_under": float(r.v_under)} for r in d.itertuples()}
 
 
 def detectable(n: int) -> float:
@@ -535,13 +544,19 @@ def detectable(n: int) -> float:
     return min(1.0, 2 * 2.8 * 0.5 / math.sqrt(n)) if n else 1.0
 
 
-def run(bios: dict) -> tuple[dict, dict, object, pd.DataFrame, dict]:
+def run(bios: dict) -> tuple[dict, dict, dict, pd.DataFrame, dict]:
     m = games()
-    pf = player_frames(m, bios)
-    props = prop_results(pf["logs"])
-    final, info, v, pred = train_and_score(m)
+    g = learn.all_games(m)
+    logs = learn.all_logs(load(LOGS, LOG_COLS))
+    careers = pd.read_csv(CAREERS, dtype={"pid": "string"}) if CAREERS.exists() else None
+    pf = player_frames(g, bios, logs, careers)
+    props = prop_results(pf["logs"], learn.all_lines(load(PROPS, PROP_COLS)))
+    info, fitted = study(g, props, logs)
+    v = public_view(m)
+    v = v[v["cover_by"] != 0]
     n80 = int((v["money"] >= 80).sum())
-    report = {"games": len(m), "from": m["date"].min(), "to": m["date"].max(), "with_splits": len(v), "buckets": bucket_table(v), "lopsided": lopsided(v), "slope": slope(v),
-              "theories": theories(m, pf, props), "model": info, "strange": strange_games(v), "seasons": by_season(m),
-              "returns": return_table(pf, props), "star_months": star_months(props), "prop_buckets": prop_buckets(props), "prop_periods": prop_periods(props), "n80": n80, "detectable": detectable(n80), "prop_lines": len(props)}
-    return report, lookup_rows(m), final, m, pf
+    report = {"games": len(m), "from": m["date"].min(), "to": m["date"].max(), "all_games": info["games"], "all_from": info["since"], "with_splits": len(v), "buckets": bucket_table(v),
+              "lopsided": lopsided(v), "slope": slope(v), "theories": theories(m, g, pf, props), "model": info, "strange": strange_games(v), "seasons": by_season(g),
+              "returns": return_table(pf, props), "star_months": star_months(props), "prop_buckets": prop_buckets(props), "prop_periods": prop_periods(props),
+              "n80": n80, "detectable": detectable(n80), "prop_lines": len(props), "player_games": len(logs)}
+    return report, lookup_rows(m), fitted, m, pf

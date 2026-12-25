@@ -6,13 +6,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 import sys
 import time
 import traceback
 
-import pandas as pd
+os.environ.setdefault("OMP_NUM_THREADS", "1")      # small models run faster on one core, and it must be set before they load
 
-from . import facts, history, model, players, weather
+import pandas as pd  # noqa: E402
+
+from . import facts, history, model, players, weather  # noqa: E402
 from .common import CACHE, ET, SITE_DATA, TEAMS, now_utc, read_json, season_of, write_json
 
 STATUS: list[dict] = []
@@ -45,6 +48,23 @@ def new_player_logs(fresh: list[str], now: dt.datetime) -> None:
     log("new players", not bad, bad)
 
 
+def prop_board(lines: list[dict], reads: dict, top: int = 12) -> list[dict]:
+    """The player lines where the model expects the most, best first, one per player."""
+    rows, seen = [], set()
+    for r in lines:
+        x = reads.get((r["eid"], r["pid"], r["stat"]))
+        if x and max(x["v_over"], x["v_under"]) >= 0:
+            over = x["v_over"] > x["v_under"]
+            rows.append({"eid": r["eid"], "date": r["date"], "pid": r["pid"], "name": r["name"], "team": r["team"], "opp": r["opp"], "stat": r["stat"], "line": x["line"], "over": over,
+                         "chance": x["p"] if over else 1 - x["p"], "price": x["px_over"] if over else x["px_under"], "implied": x["fair"] if over else 1 - x["fair"], "value": x["v_over"] if over else x["v_under"]})
+    out = []
+    for r in sorted(rows, key=lambda r: -r["value"]):
+        if r["pid"] not in seen:
+            seen.add(r["pid"])
+            out.append(r)
+    return out[:top]
+
+
 def main() -> None:
     t0, now = time.time(), now_utc()
     if "--no-history" not in sys.argv:
@@ -63,13 +83,18 @@ def main() -> None:
         players.save_bios(bios)
         attempt("new players", new_player_logs, fresh, now)
 
-    report, lookup, final, m, frames = model.run(bios)
+    report, lookup, fitted, m, frames = model.run(bios)
     log("market model", True, [])
     events = facts.season_events(now)
     games = facts.upcoming(events, now)
     log("schedule", True, [])
-    cards, rows = facts.build(now, events, games, m, frames, bios, roster, log)
-    report["tonight"] = attempt("tonight's model read", model.tonight, rows, m, final) or []
+    cards, rows, crews, lines = facts.build(now, events, games, m, frames, bios, roster, log)
+    report["tonight"] = attempt("tonight's model read", model.tonight, rows, crews, m, fitted) or []
+    reads = attempt("tonight's player lines", model.tonight_props, lines, rows, m, frames["logs"], fitted) or {}
+    report["prop_board"] = prop_board(lines, reads)
+    for c in cards:
+        for p in c["stars"]:
+            p["read"] = reads.get((c["eid"], p["pid"], "pts"))
 
     teams = {a: {"name": t["name"], "nick": t["nick"]} for a, t in TEAMS.items()}
     stamp = now.isoformat(timespec="seconds")

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from scraper import facts, history as h, model as M, players
+from scraper import facts, history as h, learn as L, model as M, players
 from scraper.common import TEAMS, et_date, miles, season_of, wilson, write_json
 
 
@@ -77,27 +77,102 @@ def test_wilson_range():
     assert wilson(0, 0) == (0.0, 1.0)
 
 
+def season_of_games(n=900, seed=1):
+    """A made-up schedule with results, for checking what the models are allowed to see."""
+    rng, teams = np.random.default_rng(seed), list(TEAMS)
+    pairs = [rng.choice(teams, 2, replace=False) for _ in range(n)]
+    days = pd.date_range("2023-10-24", periods=n, freq="8h")
+    d = pd.DataFrame({"eid": [str(i) for i in range(n)], "date": days.strftime("%Y-%m-%d"), "start": days.strftime("%Y-%m-%dT%H:%MZ"), "type": "reg", "season": [season_of(x) for x in days.strftime("%Y-%m-%d")],
+                      "home": [p[0] for p in pairs], "away": [p[1] for p in pairs], "hs": rng.integers(90, 130, n), "neutral": 0, "sp_open": rng.integers(-9, 9, n) + 0.5,
+                      "tot_open": 224.5, "tot_close": rng.integers(210, 240, n) + 0.5, "mon_home": rng.integers(1, 99, n), "tix_home": rng.integers(1, 99, n)})
+    d["as"], d["sp_close"] = rng.integers(90, 130, n), d["sp_open"] + rng.integers(-2, 3, n)
+    return d.reindex(columns=h.MARKET_COLS)
+
+
+NO_REFS = pd.DataFrame(columns=h.REF_COLS)
+
+
+def all_games(d, monkeypatch, tmp_path):
+    monkeypatch.setattr(L, "OLD_GAMES", tmp_path / "none.csv")
+    return L.all_games(d)
+
+
 def test_model_never_trains_on_the_future():
-    rng, n = np.random.default_rng(1), 1500
-    dates = pd.date_range("2023-10-01", periods=n, freq="16h")
-    rows = pd.concat([frame()] * n, ignore_index=True)
-    rows["date"], rows["mon_home"], rows["tix_home"] = dates.strftime("%Y-%m-%d"), rng.integers(1, 99, n), rng.integers(1, 99, n)
-    rows["hs"], rows["as"] = rng.integers(90, 130, n), rng.integers(90, 130, n)
-    v = M.public_view(M.prepare(rows.reindex(columns=h.MARKET_COLS)))
-    v = v[v["cover_by"] != 0]
-    seen = []
+    n = 1500
+    date = pd.Series(pd.date_range("2023-10-01", periods=n, freq="16h").strftime("%Y-%m-%d"))
+    X, seen = pd.DataFrame({"a": np.arange(n, dtype=float)}), []
 
     class Spy:
         def fit(self, X, y):
-            self.last = v.loc[X.index, "date"].max()
+            self.last = date[X.index].max()
             return self
 
-        def predict_proba(self, X):
-            seen.append((self.last, v.loc[X.index, "date"].min()))
-            return np.full((len(X), 2), 0.5)
+        def predict(self, X):
+            seen.append((self.last, date[X.index].min()))
+            return np.zeros(len(X))
 
-    M.walk_forward(v, Spy)
+    out = L.walk_forward(X, np.zeros(n), date.str[:7], Spy, "2024-01", least=100)
     assert len(seen) >= 5 and all(a < b and a[:7] < b[:7] for a, b in seen)
+    assert np.isnan(out[date < "2024-01-01"]).all() and not np.isnan(out[date >= "2024-02-01"]).any()
+
+
+def test_game_inputs_ignore_this_result_and_later_ones(monkeypatch, tmp_path):
+    d = season_of_games()
+    refs = d[["date", "home", "away"]].assign(ref1="A", ref2=[f"R{i % 7}" for i in range(len(d))], ref3=None)
+    before = L.game_inputs(all_games(d, monkeypatch, tmp_path), refs)
+    changed = d.copy()
+    changed.loc[600:, ["hs", "as"]] = [160, 80]
+    after = L.game_inputs(all_games(changed, monkeypatch, tmp_path), refs)
+    pd.testing.assert_frame_equal(before.iloc[:601], after.iloc[:601])
+    assert not before.iloc[601:].equals(after.iloc[601:]), "earlier results should matter to later games"
+
+
+def test_player_inputs_ignore_this_result_and_later_ones():
+    rng, rows = np.random.default_rng(2), []
+    for g in range(60):
+        for pid, team, opp in (("1", "NY", "BOS"), ("2", "BOS", "NY")):
+            rows.append({"pid": pid, "eid": str(g), "date": str(dt.date(2025, 10, 22) + dt.timedelta(days=2 * g)), "season": 2026, "team": team, "opp": opp,
+                         "min": 30.0 + g % 5, "pts": float(rng.integers(5, 40)), "reb": 5.0, "ast": 5.0})
+    logs = pd.DataFrame(rows)
+    changed = logs.copy()
+    changed.loc[changed["eid"].astype(int) >= 40, ["pts", "min"]] = [99.0, 48.0]
+    a, b = (L.player_form(x).drop(columns=["pts", "min"]) for x in (logs, changed))
+    early = a["eid"].astype(int) <= 40
+    pd.testing.assert_frame_equal(a[early], b[early])
+    assert not a[~early].equals(b[~early])
+    blank = logs.astype({"pts": object, "min": object})      # tonight's game has no result yet and must still get inputs
+    blank.loc[blank["eid"] == "59", ["pts", "min", "reb", "ast"]] = None
+    t, u = L.player_form(blank), L.player_form(logs)
+    for c in ("pts_season", "pts_form", "min_form", "pts_allowed", "off"):
+        assert t[c].tolist() == pytest.approx(u[c].tolist(), nan_ok=True)
+
+
+def test_profit_is_counted_at_the_real_price():
+    over, under = L.values([0.6], [-120], [100])
+    assert over[0] == pytest.approx(0.6 * (1 + 100 / 120) - 1) and under[0] == pytest.approx(-0.2)
+    d = pd.DataFrame({"date": ["2025-01-01", "2025-11-01"], "over": [1, 0], "fair": [0.5, 0.5], "px_over": [-110, -110], "px_under": [-110, 120], "ret_over": [100 / 110, -1], "ret_under": [-1, 1.2],
+                      "open": [20.5, 9.5], "last": [20.5, 12.5]})
+    r = L.prop_record(d, np.array([0.6, 0.4]))
+    assert (r["before"]["lines"], r["exam"]["lines"], r["every"]["picks"]["n"], r["every"]["still"]["n"]) == (1, 1, 2, 1)
+    assert r["exam"]["picks"]["ret"] == pytest.approx(1.2) and r["every"]["picks"]["overs"] == 0.5
+
+
+def test_line_record_counts_only_decided_games():
+    r = L.line_record([3, -3, 0.1, 3, np.nan], [5, 5, 5, 0, 5], pd.Series(["2024-01-01", "2024-01-01", "2025-11-01", "2025-11-01", "2025-11-01"]), 12.8)
+    assert (r["every"]["n"], r["every"]["k"], r["exam"]["n"], r["picks"]["n"], r["exam_picks"]["n"]) == (3, 2, 1, 2, 0)
+
+
+def test_elimination_games_skip_game_seven():
+    home = [("NY", 10)] * 3 + [("NY", -10)] * 3 + [("NY", 5)]       # NY leads 3-0, loses three, then plays game 7
+    g = pd.DataFrame([{"type": "post", "season": 2026, "home": t, "away": "BOS", "margin": m, "cover": m - 2.5} for t, m in home])
+    x = M.facing_elimination(g)
+    assert x.tolist() == [12.5, 12.5, 12.5], "BOS faces elimination in games 4 to 6 and covers each time"
+
+
+def test_near_misses_counts_equal_bands():
+    g = pd.DataFrame({"sp_close": [-12, -12, -12, 12, -12, -4], "margin": [5, 20, 30, -3, -8, 2]})
+    short, covered = M.near_misses(g)
+    assert (short["k"], short["n"]) == (2, 3) and (covered["k"], covered["n"]) == (2, 5)
 
 
 def test_model_finds_a_planted_fix():
@@ -129,11 +204,7 @@ def test_missed_games_and_former_team():
     m = pd.DataFrame({"date": [f"2026-11-{d:02d}" for d in range(1, 21)], "season": 2027, "home": "NY", "away": ["MIN"] + ["BOS"] * 19})
     logs = pd.DataFrame([{"pid": "7", "eid": str(d), "date": f"2026-11-{d:02d}", "season": 2027, "team": "NY", "opp": "MIN" if d == 1 else "BOS", "min": 30.0,
                           "pts": 20.0 if d != 16 else 10.0, "reb": 5, "ast": 5} for d in list(range(1, 13)) + [16, 17]])
-    old, M.load = M.load, lambda *_: logs
-    try:
-        f = M.player_frames(m, {"7": {"stints": [{"team": "MIN", "start": 2015, "end": 2024}, {"team": "NY", "start": 2024, "end": None}]}})
-    finally:
-        M.load = old
+    f = M.player_frames(m, {"7": {"stints": [{"team": "MIN", "start": 2015, "end": 2024}, {"team": "NY", "start": 2024, "end": None}]}}, logs)
     assert f["back"][["date", "missed"]].values.tolist() == [["2026-11-16", 3]] and f["back"]["diff"].iloc[0] == -10
     assert f["old_team"]["date"].tolist() == ["2026-11-01"]
 
@@ -149,6 +220,25 @@ def test_text_helpers():
 def test_shared_seasons_are_parsed(monkeypatch):
     monkeypatch.setattr(players, "get_json", lambda *a, **k: {"teamHistory": [{"id": "20", "seasons": "2019-2022*", "logo": "/nba/"}, {"id": "13", "seasons": "2026-CURRENT", "logo": "/nba/"}]})
     assert players._team_history("1") == [{"team": "PHI", "start": 2019, "end": 2022}, {"team": "LAL", "start": 2026, "end": None}]
+
+
+def bet(value, price, side=None, pid="7"):
+    return {"type": {"name": "Total Points"}, "athlete": {"$ref": f"x/athletes/{pid}?a"}, "open": {"target": {"value": value}, **({side: {}} if side else {})}, "current": {},
+            "odds": {"american": {"open": price}}}
+
+
+def test_main_player_line_is_picked_from_the_labelled_pair(monkeypatch):
+    ev = {"eid": "1", "date": "2024-12-25", "start": "2024-12-25T20:00Z"}
+    assert "Total Points" in h.STATS
+
+    def rows(*items):
+        monkeypatch.setattr(h, "get_json", lambda *a, **k: {"items": list(items), "pageCount": 1})
+        return [(r["open"], r["px_over"], r["px_under"]) for r in h.prop_rows(ev)]
+
+    assert rows(bet(24.5, "-120"), bet(24.5, "+100")) == [(24.5, -120, 100)]
+    assert rows(bet(30, "+260"), bet(24.5, "+100", "under"), bet(24.5, "-120", "over"), bet(20, "-300")) == [(24.5, -120, 100)]
+    assert rows(bet(24.5, "-120"), bet(30.5, "+260")) == [], "two different numbers and no labels: the main line is unknown"
+    assert rows(bet(24.5, "-120", "over"), bet(24.5, "+100", "under"), bet(30.5, "+260", "over"), bet(30.5, "-350", "under")) == []
 
 
 def test_dates_distance_and_json(tmp_path):

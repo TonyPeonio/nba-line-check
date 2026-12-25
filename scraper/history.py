@@ -192,10 +192,15 @@ def prop_rows(ev: dict, book: str = "100") -> list[dict]:
     `last_pre` is 1 when the latest line was posted before tip-off; later ones may be in-game lines.
     Each line arrives as two entries. Older entries say which is the over; newer ones do not, but keep
     the same order (over first), which scripts/check_prop_order.py confirms against results.
+    Some seasons also list "8 or more points" style bets, which carry no over/under label; the labelled pair is the main line.
     """
-    j = get_json(f"{CORE}/events/{ev['eid']}/competitions/{ev['eid']}/odds/{book}/propBets", {"limit": 1000}, missing_ok=True) or {}
+    url, items, page, pages = f"{CORE}/events/{ev['eid']}/competitions/{ev['eid']}/odds/{book}/propBets", [], 1, 1
+    while page <= pages:
+        j = get_json(url, {"limit": 1000, "page": page}, missing_ok=True) or {}
+        items += j.get("items") or []
+        page, pages = page + 1, min(int(j.get("pageCount") or 1), 6)
     found: dict[tuple, list] = {}
-    for q in j.get("items") or []:
+    for q in items:
         stat = STATS.get((q.get("type") or {}).get("name"))
         if not stat:
             continue
@@ -210,6 +215,10 @@ def prop_rows(ev: dict, book: str = "100") -> list[dict]:
         found.setdefault((pid, stat), []).append((opened, last, side, price, pre))
     out = []
     for (pid, stat), e in found.items():
+        if any(x[2] for x in e):
+            pairs = [[x for x in e if x[2] and x[:2] == t] for t in dict.fromkeys(x[:2] for x in e if x[2])]
+            pairs = [g for g in pairs if sorted(x[2] for x in g) == ["over", "under"]]
+            e = pairs[0] if len(pairs) == 1 else [(0,), (1,)]
         if len({x[:2] for x in e}) != 1:
             continue      # alternate lines mixed in: which one is the main line is unknown
         by_side = {x[2]: x[3] for x in e if x[2]}
@@ -243,7 +252,8 @@ def save(df: pd.DataFrame, path, cols, keys, sort) -> pd.DataFrame:
         df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    df.to_csv(tmp, index=False, lineterminator="\n", float_format="%.10g")
+    zipped = {"method": "gzip", "mtime": 0} if path.suffix == ".gz" else None
+    df.to_csv(tmp, index=False, lineterminator="\n", float_format="%.10g", compression=zipped)
     tmp.replace(path)
     return df
 

@@ -52,7 +52,7 @@ function evidence(key) {
   if (!t) return null;
   const say = {
     oldteam: () => `What history says: in ${num(t.n)} games against a former team, players scored ${signed(t.mean)} points compared with their usual. ` +
-      (t.verdict === "yes" ? "The bump is real." : "On average there is no real bump, so weigh the person, not the rule."),
+      (t.verdict === "yes" ? "The bump is real." : t.verdict === "slight" ? "The bump is real but too small to bet on." : "On average there is no real bump, so weigh the person, not the rule."),
     back: () => `What history says: in ${num(t.n)} first games back, players scored ${signed(t.mean)} points compared with their usual and played ${signed(t.minutes)} minutes. ` +
       (t.verdict === "opposite" ? "Sitting out has meant less scoring, not a boost." : t.verdict === "yes" ? "There is a boost." : "No clear effect."),
     tired: () => `What history says: teams on a back-to-back against a rested opponent covered ${pct(t.rate, 1)} of ${num(t.n)} spreads. ` +
@@ -123,7 +123,7 @@ function gameCard(g) {
       b.money !== null && row("Spread bets", `${b.tickets}% of bets and ${b.money}% of money on the ${nick(b.team)}`),
       b.over_money !== null && row("Over or under", `${b.over_bets}% of bets and ${b.over_money}% of money on the over`)));
   const stars = g.stars.length > 0 && section("Star points lines", plural(g.stars.length, "player"),
-    h("ul", { class: "rows" }, g.stars.map((p) => row(`${p.name} (${nick(p.team)})`, `line ${p.line} · averages ${p.avg}`))), evidence("propstar"));
+    h("ul", { class: "rows" }, g.stars.map((p) => row(`${p.name} (${nick(p.team)})`, `line ${p.line} · averages ${p.avg}` + (p.read && Math.max(p.read.v_over, p.read.v_under) >= 0 ? ` · the model prefers the ${p.read.v_over > p.read.v_under ? "over" : "under"}` : "")))), evidence("propstar"));
 
   const lm = g.last_meeting;
   const more = section("More", "form, history, news",
@@ -275,14 +275,19 @@ function calculator(look) {
 const VERDICT = { yes: "Holds up", slight: "Slight lean", no: "No sign of it", opposite: "Opposite is true", small: "Too few games" };
 function theoryResult(t) {
   if (t.kind === "mean") return `${signed(t.mean)} points and ${signed(t.minutes)} minutes compared with usual, over ${num(t.n)} games`;
-  if (t.kind === "spread") return `Across ${t.refs} referees, the gaps between them are ${t.verdict === "no" ? "about what luck produces" : "bigger than luck produces"}`;
+  if (t.kind === "spread") return `Across ${t.refs} referees and ${num(t.n)} games, the gaps between them are ${t.verdict === "no" ? "about what luck produces" : `bigger than luck produces, but small: about ${t.typical.toFixed(1)} points a game for a typical referee`}`;
   const vs = Math.abs(t.expect - 0.5) > 0.002 ? `The odds implied ${pct(t.expect, 1)}` : "A coin flip is 50%";
   return `${pct(t.rate, 1)} ${t.what} in ${num(t.n)} cases. ${vs}`;
 }
+const cash = (x) => (Math.round(x) === 0 ? "$0" : (x < 0 ? "−$" : "+$") + num(Math.abs(Math.round(x))));
+// First column is text, the rest are numbers. A cell can be [main, small print].
+const table = (head, rows) => h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, head.map((c, i) => h("th", { class: i ? "n" : null }, c)))),
+  h("tbody", {}, rows.map((r) => h("tr", {}, r.map((c, i) => h("td", { class: i ? "n" : null }, Array.isArray(c) ? [c[0], h("div", { class: "muted small" }, c[1])] : c)))))));
+const cash1 = (x) => (x < 0 ? "−$" : "+$") + Math.abs(x * 100).toFixed(2);
 const block = (title, ...kids) => h("section", { class: "card block" }, h("h2", {}, title), kids);
 
 function renderMarket(m, look) {
-  const T = theories, top = m.buckets[m.buckets.length - 1], star = T.propstar, model = m.model, best = model.scores[model.best];
+  const T = theories, top = m.buckets[m.buckets.length - 1], star = T.propstar, model = m.model;
   const gameKeys = ["money90", "money80", "upset90", "reverse", "showcase", "overs"], hits = gameKeys.filter((k) => T[k] && T[k].verdict === "yes");
   const starHolds = star && star.verdict === "yes";
   const L = m.lopsided, oneSeason = L.season_n > L.all_n * 0.6, seasonName = (y) => `${y - 1}-${String(y).slice(2)}`;
@@ -297,7 +302,7 @@ function renderMarket(m, look) {
         h("p", {}, `How often the over hit on star points lines of 24.5 and up, in ${num(star.n)} tries. The prices implied ${pct(star.expect)}.`),
         h("p", { class: "muted small" }, `Betting every one of those overs ${star.ret_over < 0 ? "lost" : "made"} about $${Math.abs(star.ret_over * 100).toFixed(0)} per $100. Taking every under ${Math.abs(star.ret_under) < 0.05 ? "came close to breaking even" : star.ret_under > 0 ? `made about $${(star.ret_under * 100).toFixed(0)}` : `lost about $${(-star.ret_under * 100).toFixed(0)}`}.`))),
     starHolds && h("p", {}, "The likely reason is price: fans love star overs, so books can set the number high and still get the bets. Either way, those overs have been a losing bet."),
-    h("p", { class: "muted small" }, `Based on ${num(m.games)} games from ${day(m.from, { month: "long", year: "numeric" })} to ${day(m.to, { month: "long", day: "numeric", year: "numeric" })}.`));
+    h("p", { class: "muted small" }, `Based on ${num(m.all_games)} games since ${day(m.all_from, { month: "long", year: "numeric" })} and ${num(m.prop_lines)} player lines since ${day(m.prop_periods[0][0] + "-15", { month: "long", year: "numeric" })}. How the crowd bet is only on record since ${day(m.from, { month: "long", year: "numeric" })}.`));
 
   const calc = block("If this much money is on a team, how often do they lose?", calculator(look));
   const buckets = m.buckets.map((b) => ({ ...b, rate: 1 - b.rate, lo: 1 - b.hi, hi: 1 - b.lo }));
@@ -305,15 +310,18 @@ function renderMarket(m, look) {
     dotChart({ title: "How often the crowd's team lost the bet", rows: buckets, value: (r) => r.rate, lo: (r) => r.lo, hi: (r) => r.hi, ref: 0.5, refName: "Coin flip", color: "var(--s1)", unit: "lost the bet", axis: "Share of the spread money on that team" }),
     h("p", {}, `${oneSeason ? `Money was reported as far more one-sided in ${seasonName(L.season)}, so that season fills the last row. ` : ""}Taking the most one-sided tenth of games from every season instead, the crowd's team lost the bet ${pct(L.rate)} of ${num(L.n)} times.`),
     h("p", { class: "muted small" }, `If books were fixing even ${Math.ceil(m.detectable * 100)}% of games with 80% or more on one side, a sample of ${num(m.n80)} would very likely show it. A handful of fixed games would not show up here.`));
-  const props = m.prop_buckets.length > 1 && block(starHolds ? "The bigger the star, the worse the over" : "Player overs by size of the line",
+  const short = m.prop_buckets.map((r) => r.rate - r.expect), starWorst = starHolds && short.indexOf(Math.min(...short)) === short.length - 1;
+  const props = m.prop_buckets.length > 1 && block(starWorst ? "Overs on the biggest stars fall short the most" : "Player overs by size of the line",
     dotChart({ title: "How often points overs hit", rows: m.prop_buckets, value: (r) => r.rate, lo: (r) => r.lo, hi: (r) => r.hi, ref: m.prop_buckets.reduce((a, r) => a + r.expect * r.n, 0) / m.prop_buckets.reduce((a, r) => a + r.n, 0), refName: "What the prices implied", color: "var(--s2)", unit: "went over", axis: "Opening points line" }),
+    m.model.over_table && h("details", { class: "tableview" }, h("summary", {}, "Which overs are the worst deal?"),
+      table(["Over bets", "Hit", "Prices implied", "$100 on overs", "$100 on unders", "Lines"], m.model.over_table.map((r) => [r.label, pct(r.rate, 1), pct(r.expect, 1), cash(r.ret_over * 100), cash(r.ret_under * 100), num(r.n)]))),
     h("p", { class: "muted small" }, "Player lines on record: " + m.prop_periods.map(([a, b]) => { const f = (d) => day(d + "-15", { month: "short", year: "numeric" }); return a === b ? f(a) : `${f(a)} to ${f(b)}`; }).join(", ") + "."));
 
   const order = { yes: 0, opposite: 1, slight: 2, no: 3, small: 4 };
   const board = block("Every theory, tested",
     h("ul", { class: "rows theories" }, [...m.theories].sort((a, b) => order[a.verdict] - order[b.verdict]).map((t) => h("li", {},
       h("div", { class: "claim" }, h("strong", {}, t.claim), h("span", { class: "verdict " + t.verdict }, VERDICT[t.verdict])),
-      h("div", {}, theoryResult(t)), h("span", { class: "sub" }, t.how)))),
+      h("div", {}, theoryResult(t)), t.note && t.verdict === "yes" && h("div", {}, t.note), h("span", { class: "sub" }, t.how)))),
     h("p", { class: "muted small" }, `A theory only "holds up" if the result is too big to be luck after allowing for the fact that ${m.theories.length} were tried.`));
 
   const lift = m.returns && m.returns.line;
@@ -323,21 +331,44 @@ function renderMarket(m, look) {
         m.returns.stars && h("tr", {}, h("td", {}, "Any length, 20+ point scorers"), h("td", { class: "n" }, signed(m.returns.stars.mean)), h("td", { class: "n" }, signed(m.returns.stars.minutes)), h("td", { class: "n" }, num(m.returns.stars.n)))))),
     lift && h("p", {}, `Does the line move for it? Books opened the points line ${Math.abs(lift.back - lift.normal).toFixed(1)} points ${lift.back < lift.normal ? "lower" : "higher"} than they normally would, and the over hit ${pct(lift.over.rate)} of ${num(lift.n)} times.`));
 
+  // Machine learning. Game bets are judged at the closing line, player lines at the opening price.
+  const ln = model.lines, need = model.break_even, since = day(model.exam, { month: "long", year: "numeric" });
+  const cell = (r) => (r.n ? [pct(r.rate, 1), `${num(r.k)} of ${num(r.n)}`] : "–");
+  const beats = (r) => r.n > 0 && r.lo > need, anyGame = Object.values(ln).some((r) => beats(r.every) || beats(r.picks));
+  const totalsClose = !beats(ln.total.picks) && ln.total.picks.rate > need && ln.total.exam_picks.rate > need;
   const ml = block("What machine learning found",
-    h("p", {}, `A model studied 15 signals per game, including money, bets, line movement, TV and spread, and tried to predict when the crowd's team would lose the bet. Each month was predicted using only earlier games.`),
-    h("p", {}, model.proven ? `It has beaten the break-even mark on games it had never seen: ${pct(best.tiers[1].rate, 1)} right on its stronger picks.`
-      : `It got ${pct(best.tiers[0].rate, 1)} right on ${num(best.n)} games it had never seen. Making money takes ${pct(model.break_even, 1)}. If there were a repeatable pattern against the crowd in this data, it should have done better than a coin.`),
-    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Picks", "Right", "Likely range", "Games", "$100 on each"].map((c, i) => h("th", { class: i ? "n" : null }, c)))),
-      h("tbody", {}, best.tiers.map((t) => h("tr", {}, h("td", {}, t.label), h("td", { class: "n" }, pct(t.rate, 1)), h("td", { class: "n" }, `${pct(t.lo)}–${pct(t.hi)}`), h("td", { class: "n" }, num(t.n)),
-        h("td", { class: "n" }, (t.units < 0 ? "−$" : "+$") + num(Math.round(Math.abs(t.units) * 100)))))))));
+    h("p", {}, `Models studied ${num(model.games)} games since ${model.since.slice(0, 4)}: line movement, rest, travel, form, referees and, where known, the crowd's money. They were then asked to predict games they had never seen.`),
+    h("p", {}, anyGame ? "At least one game bet beat the break-even mark by more than luck explains." : `Over all those games, nothing beat the closing line by enough to rule out luck. A profit takes ${pct(need, 1)} right.`,
+      totalsClose && ` Totals came closest. The stronger picks were right ${pct(ln.total.picks.rate, 1)} of the time, and the true rate is likely between ${pct(ln.total.picks.lo, 1)} and ${pct(ln.total.picks.hi, 1)}.` +
+        (beats(ln.total.exam_picks) ? ` They have done better since ${since}, but one good stretch among six rows can still be luck.` : "")),
+    table(["Game bets", "All unseen games", `Since ${since}`], [["spread", "Spreads"], ["total", "Over or under"], ["crowd", "Against the crowd"]].flatMap(([k, name]) =>
+      [[name, cell(ln[k].every), cell(ln[k].exam)], [[name, "stronger picks only"], cell(ln[k].picks), cell(ln[k].exam_picks)]])),
+    h("p", { class: "muted small" }, "If games were being fixed against the crowd in a repeatable way, the last two rows should be well above 50%."));
+
+  const pr = model.props, all = pr && pr.every, ex = pr && pr.exam, back95 = (r) => `likely ${cash1(r.lo)} to ${cash1(r.hi)}`;
+  const right = (r) => [pct(r.win, 1), `of ${num(r.n)}`];
+  const stat = { pts: "points", reb: "rebounds", ast: "assists" }, price = (x) => (x > 0 ? "+" : "−") + Math.abs(x);
+  const picks = pr && all.picks.n > 0 && block(all.picks.lo > 0 ? "Where the model did find an edge: player unders" : "Player lines: what the model found",
+    h("p", {}, `On player lines it took the bet only when the opening price looked wrong. ${pct(1 - all.picks.overs)} of those picks were unders, because overs are priced too high.`),
+    table(["Bets", "Right", "Per $100 bet"], [
+      ["Model's picks", right(all.picks), [cash1(all.picks.ret), back95(all.picks)]],
+      ex.picks.n && [["Model's picks", `since ${since}`], right(ex.picks), [cash1(ex.picks.ret), back95(ex.picks)]],
+      ex.still.n && [["Same, line barely moved", `since ${since}`], right(ex.still), [cash1(ex.still.ret), back95(ex.still)]],
+      ["Every over", ["", `${num(all.lines)} lines`], cash1(all.all_overs)], ["Every under", ["", `${num(all.lines)} lines`], cash1(all.all_unders)]].filter(Boolean)),
+    h("p", { class: "muted small" }, `A thin edge with a real catch: these are opening prices at one sportsbook, and ${pct(1 - all.still.n / all.picks.n)} of those lines later moved.`),
+    m.prop_board.length > 0 && [h("h3", { style: "margin-top:16px" }, "Lines it would pick now"),
+      table(["Player", "Bet", "Model's chance"], m.prop_board.map((r) => [[r.name, `${nick(r.team)} vs. ${nick(r.opp)}, ${day(r.date)}`],
+        [`${r.over ? "Over" : "Under"} ${r.line} ${stat[r.stat]}`, `at ${price(r.price)}`], [pct(r.chance, 1), `price says ${pct(r.implied, 1)}`]])),
+      h("p", { class: "muted small" }, "Only lines still at their opening number. The model does not read injury news, so check that first.")]);
 
   const tonight = m.tonight.length > 0 && block("The crowd's side in upcoming games",
-    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "Crowd is on"), h("th", {}, "Similar past games"), h("th", { class: "n" }, "Model: crowd loses"))),
+    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "Crowd is on"), h("th", {}, "Similar past games"), h("th", {}, "Model on the total"))),
       h("tbody", {}, m.tonight.map((g) => h("tr", {}, h("td", {}, `${nick(g.away)} at ${nick(g.home)}`, h("div", { class: "muted small" }, day(g.date))), h("td", {}, `${nick(g.team)} ${spread(g.line)}`, h("div", { class: "muted small" }, `${g.money}% of money, ${g.tickets}% of bets`)),
-        h("td", {}, g.like.n >= 20 ? `Lost the bet ${pct(1 - g.like.rate)} of ${num(g.like.n)}` : "Too few to say", g.like.n >= 20 && h("div", { class: "muted small" }, `lost outright ${pct(g.like.lost)}`)), h("td", { class: "n" }, pct(g.p_fail))))))),
-    !model.proven && h("p", { class: "muted small" }, "The model has not beaten a coin flip, so treat its column as a curiosity."));
+        h("td", {}, g.like.n >= 20 ? `Lost the bet ${pct(1 - g.like.rate)} of ${num(g.like.n)}` : "Too few to say", g.like.n >= 20 && h("div", { class: "muted small" }, `lost outright ${pct(g.like.lost)}`)),
+        h("td", {}, g.read ? `${g.read.over ? "Over" : "Under"} ${g.read.total}` : "–", g.read && h("div", { class: "muted small" }, `${pct(g.read.chance, 1)} chance${g.read.chance >= need ? ", a stronger pick" : ""}`))))))),
+    h("p", { class: "muted small" }, `Under ${pct(need, 1)}, a total is too close to a coin flip to bet.`));
 
-  const long = block("The long view", h("p", {}, `If the whole market leaned one way, favorites or overs would drift from 50% for years. Records here go back to 2011; 2022-23 is missing.`), seasonChart(m.seasons));
+  const long = block("The long view", h("p", {}, `If the whole market leaned one way, favorites or overs would drift from 50% for years. These records go back to ${day(m.all_from, { month: "long", year: "numeric" })}.`), seasonChart(m.seasons));
   const strange = block("The strangest games on record",
     h("p", {}, "Picked by an outlier search: heavy money on one team, odd line movement, and a bad miss. Strange is not proof of anything. Late injury news explains many of them."),
     h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Game", "Crowd was on", "Line moved", "Missed by"].map((c, i) => h("th", { class: i === 3 ? "n" : null }, c)))),
@@ -354,12 +385,13 @@ function renderMarket(m, look) {
 
   const how = block("How this works",
     h("ul", { class: "rows" },
-      row("Where the numbers come from", "Scores, injuries, rosters and player lines from ESPN. Betting splits from Action Network. Referees from NBA.com. Weather from Open-Meteo. Lines for 2011 to 2022 from an open archive on GitHub."),
+      row("Where the numbers come from", "Scores, injuries, rosters and player lines from ESPN. Betting splits from Action Network. Referees from NBA.com. Weather from Open-Meteo. Older lines and box scores from two open archives, sportsbookreview-scraper and sportsdataverse (CC BY 4.0)."),
       row("What a betting split is", "The share of bets and money that a group of sportsbooks reports. It is a sample of the market, and sportsbooks choose what they share."),
+      row("How the models are tested", "Each month or quarter is predicted by a model that only saw earlier games. Every setting was chosen on games before October 2025, so the results since then are a true test."),
       row("What it cannot see", "Who placed a bet, private messages, or a single player easing off. It can find patterns, not motives."),
       row("Opening lines", "For 2023-24 they are the middle number across the sportsbooks ESPN has on file, so line movement that season is less exact.")));
 
-  $("#market").replaceChildren(...[hero, calc, crowd, props, board, back, ml, tonight, long, strange, proven, how].filter(Boolean));
+  $("#market").replaceChildren(...[hero, calc, crowd, props, board, back, ml, picks, tonight, long, strange, proven, how].filter(Boolean));
 }
 
 /* ---------- start ---------- */
