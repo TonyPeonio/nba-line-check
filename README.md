@@ -7,7 +7,7 @@ A website that answers two questions about upcoming NBA games:
 
 **Live site:** https://tonypeonio.github.io/nba-line-check/
 
-It updates itself through the day using GitHub Actions. The schedule offers a run every 15 minutes and refreshes the page when it is more than 40 minutes old. GitHub skips or delays many scheduled runs, so gaps of several hours can happen; the page shows when it was last updated. No server, API keys or manual steps are involved.
+It updates itself once a day, in the early afternoon Pacific time, using GitHub Actions. GitHub skips or delays many scheduled runs, so the schedule offers three a day and stops at the first one that works; a day can still be missed. The page shows when it was last updated. No server, API keys or manual steps are involved.
 
 ## How it works
 

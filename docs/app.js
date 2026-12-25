@@ -97,7 +97,8 @@ function gameCard(g) {
       const a = main.filter((p) => p.team === t), d = deep.filter((p) => p.team === t);
       return h("div", {}, h("h3", {}, nick(t)), a.length ? h("ul", { class: "rows" }, a.map(injuryRow)) : h("p", { class: "muted small" }, "No regulars listed."),
         d.length > 0 && h("p", { class: "muted small", style: "margin-top:6px" }, "Bench: " + d.map((p) => p.name).join(", ")));
-    })));
+    })),
+    g.injuries_known !== false && h("p", { class: "muted small", style: "margin-top:8px" }, "This list is from the last update and can change up to tip-off."));
 
   const old = section("Facing an old team", g.old_team.length ? plural(g.old_team.length, "player") : "None",
     g.old_team.length > 0 && h("ul", { class: "rows" }, g.old_team.map((p) => row(`${p.name} (${nick(p.team)})`,
@@ -143,20 +144,21 @@ function gameCard(g) {
   return h("article", { class: "card" },
     h("div", { class: "match" },
       h("h2", { class: "teams" }, `${nick(g.away)} `, h("small", {}, g.away_rec || ""), g.neutral ? " vs. " : " at ", `${nick(g.home)} `, h("small", {}, g.home_rec || "")),
-      h("p", { class: "when" }, g.live === "in" ? "In progress" : time, g.tv && ` · ${g.tv}`)),
+      h("p", { class: "when" }, Date.now() >= start ? `Started at ${time}` : time, g.tv && ` · ${g.tv}`)),
     lines, know, injuries, old, ret, travel, betting, stars, more);
 }
 
 function renderGames(data) {
-  const root = $("#games"), days = [...new Set(data.games.map((g) => g.date))];
-  if (!days.length) { root.replaceChildren(h("p", { class: "empty" }, "No NBA games in the next week. This page fills in by itself when the schedule picks up.")); return; }
+  const root = $("#games"), games = data.games.filter((g) => Date.now() - new Date(g.start) < 4 * 3600e3), days = [...new Set(games.map((g) => g.date))];      // finished games drop off between updates
+  if (!days.length) { root.replaceChildren(h("p", { class: "empty" }, data.games.length ? "Every game from the last update has been played. The next ones appear after the next update."
+    : "No NBA games in the next week. This page fills in by itself when the schedule picks up.")); return; }
   const list = h("div", { "aria-live": "polite" }), bar = h("div", { class: "days", role: "group", "aria-label": "Choose a day" });
   const show = (d) => {
     for (const b of bar.children) b.setAttribute("aria-pressed", String(b.dataset.day === d));
-    list.replaceChildren(...data.games.filter((g) => g.date === d).map(gameCard));
+    list.replaceChildren(...games.filter((g) => g.date === d).map(gameCard));
   };
   for (const d of days) {
-    const n = data.games.filter((g) => g.date === d).length;
+    const n = games.filter((g) => g.date === d).length;
     bar.append(h("button", { type: "button", "data-day": d, onclick: () => show(d) }, `${day(d, { weekday: "short", month: "short", day: "numeric" })} (${n})`));
   }
   root.replaceChildren(bar, list);
@@ -367,9 +369,10 @@ function renderMarket(m, look) {
       ["Every over", ["", `${num(all.lines)} lines`], cash1(all.all_overs)], ["Every under", ["", `${num(all.lines)} lines`], cash1(all.all_unders)]].filter(Boolean)),
     h("p", { class: "muted small" }, "All prices are from one sportsbook at a time."));
 
-  const tonight = m.tonight.length > 0 && block("The crowd's side in upcoming games",
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }), ahead = m.tonight.filter((g) => g.date >= today);
+  const tonight = ahead.length > 0 && block("The crowd's side in upcoming games",
     h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "Crowd is on"), h("th", {}, "Similar past games"), h("th", {}, "Model on the total"))),
-      h("tbody", {}, m.tonight.map((g) => h("tr", {}, h("td", {}, `${nick(g.away)} at ${nick(g.home)}`, h("div", { class: "muted small" }, day(g.date))), h("td", {}, `${nick(g.team)} ${spread(g.line)}`, h("div", { class: "muted small" }, `${g.money}% of money, ${g.tickets}% of bets`)),
+      h("tbody", {}, ahead.map((g) => h("tr", {}, h("td", {}, `${nick(g.away)} at ${nick(g.home)}`, h("div", { class: "muted small" }, day(g.date))), h("td", {}, `${nick(g.team)} ${spread(g.line)}`, h("div", { class: "muted small" }, `${g.money}% of money, ${g.tickets}% of bets`)),
         h("td", {}, g.like.n >= 20 ? `Lost the bet ${pct(1 - g.like.rate)} of ${num(g.like.n)}` : "Too few to say", g.like.n >= 20 && h("div", { class: "muted small" }, `lost outright ${pct(g.like.lost)}`)),
         h("td", {}, g.read ? `${g.read.over ? "Over" : "Under"} ${g.read.total}` : "–", g.read && h("div", { class: "muted small" }, `${pct(g.read.chance, 1)} chance${g.read.chance >= need ? ", a stronger pick" : ""}`))))))),
     h("p", { class: "muted small" }, `Under ${pct(need, 1)}, a total is too close to a coin flip to bet.`));
