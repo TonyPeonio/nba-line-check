@@ -60,6 +60,7 @@ def main() -> None:
     if len(roster) < 300:
         raise SystemExit("Rosters are incomplete, keeping the previous page.")
     bios = players.load_bios()
+    roster = players.fill_rosters(roster, bios)
     before = {k: v["team"] for k, v in bios.items()}
     bios, bad = players.team_histories(roster, bios)
     log("player team history", not bad, bad)

@@ -83,7 +83,7 @@ function injuryRow(p) {
 function gameCard(g) {
   const start = new Date(g.start), b = g.betting, sides = [g.away, g.home];
   const time = start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
-  const lines = !b ? h("p", { class: "lines muted" }, "Betting lines are not posted yet.") : h("div", { class: "lines" },
+  const lines = !b ? h("p", { class: "lines muted" }, g.lines_known === false ? "Betting lines did not load on the last update." : "Betting lines are not posted yet.") : h("div", { class: "lines" },
     h("span", {}, `${nick(g.home)} `, h("b", {}, spread(b.spread))),
     b.total !== null && h("span", {}, "Total ", h("b", {}, b.total)),
     b.money !== null && h("span", {}, h("b", {}, b.money + "%"), ` of money on the ${nick(b.team)}`));
@@ -104,7 +104,8 @@ function gameCard(g) {
       [`with the ${nick(p.opp)} ${p.years}`, p.first_back ? "first game against them since" : p.n ? `${p.avg_vs} pts in ${plural(p.n, "game")} against them, usual ${p.usual ?? "–"}` : null,
         p.prop && `points line ${p.prop}`].filter(Boolean).join(" · ")))), evidence("oldteam"));
 
-  const ret = section("Coming back from sitting out", g.returning.length ? plural(g.returning.length, "player") : "None",
+  const ret = section("Coming back from sitting out", g.injuries_known === false ? "Unavailable" : g.returning.length ? plural(g.returning.length, "player") : "None",
+    g.injuries_known === false && h("p", {}, "This needs the injury list, which did not load on the last update."),
     g.returning.length > 0 && h("ul", { class: "rows" }, g.returning.map((p) => row(`${p.name} (${nick(p.team)})`,
       [`missed the last ${p.missed === 1 ? "game" : p.missed + " games"}`, `averages ${p.pts} pts`, p.diff !== null && `${signed(p.diff)} pts in ${p.n} past first games back`,
         p.prop && `points line ${p.prop}`].filter(Boolean).join(" · ")))), evidence("back"));
@@ -384,7 +385,7 @@ function renderMarket(m, look) {
     h("ul", { class: "rows" },
       row("Malik Beasley, former Bucks guard", "Pleaded guilty in December 2026 to conspiracy to commit wire fraud. Prosecutors say he fixed or tried to fix his own stats in at least four 2024 games to help bettors.", "https://www.nbcnews.com/news/us-news/former-nba-star-malik-beasley-expected-change-plea-guilty-gambling-cha-rcna613653"),
       row("Marves Fairley, bettor", "Pleaded guilty in May 2026 to fraud and money laundering conspiracy in the NBA case. He told the court he agreed to pay a player to change his performance. A prosecutor said that player was Terry Rozier, who has pleaded not guilty.", "https://www.nbcnews.com/news/us-news/gambling-guru-pleads-guilty-bribing-players-rcna347333"),
-      row("Damon Jones, former player and coach", "Pleaded guilty in April 2026 to two counts of wire fraud conspiracy, and admitted using inside injury information for bets.", "https://www.espn.com/nba/story/_/id/48618707/ex-nba-player-damon-jones-1st-plead-guilty-gambling-case"),
+      row("Damon Jones, former player and coach", "Pleaded guilty in April 2026 to two counts of wire fraud conspiracy: one for using inside injury information on NBA bets, and one for helping draw wealthy gamblers into rigged poker games.", "https://www.espn.com/nba/story/_/id/48618707/ex-nba-player-damon-jones-1st-plead-guilty-gambling-case"),
       row("Jontay Porter, Raptors", "Banned by the NBA in April 2024 for tipping off bettors and leaving a game early. One $80,000 bet on him to underperform stood to win $1.1 million. He pleaded guilty that July.", "https://www.nba.com/news/jontay-porter-banned-from-nba"),
       row("Tim Donaghy, referee", "Pleaded guilty in 2007 to two federal charges tied to betting on NBA games and was sentenced to 15 months.", "https://en.wikipedia.org/wiki/2007_NBA_betting_scandal")),
     h("p", {}, "The recent cases were about player stats and inside injury news. Game scores and spreads, which is what most of this page can test, would not have shown them."),

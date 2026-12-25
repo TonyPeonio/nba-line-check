@@ -62,6 +62,21 @@ def closing(books):
     return len(b), sp, round(statistics.median(tot) * 2) / 2 if tot else None, *(ml[0][1:] if ml else (None, None))
 
 
+def settle(d: pd.DataFrame) -> pd.DataFrame:
+    """Archive numbers far from several books. Most are typing errors, but ESPN saved some books before late injury news,
+    and there teamrankings (which kept updating) sides with the archive. The archive then stays and the books' stale moneyline goes."""
+    for close, book, third, opened, far in (("sp_close", "s", "s3", "sp_open", 3), ("tot_close", "t", "t3", "tot_open", 6)):
+        apart = d[close].notna() & d[book].notna() & (d["books"] >= 3) & ((d[close] - d[book]).abs() >= far)
+        stale = apart & ((d[third] - d[close]).abs() <= (d[third] - d[book]).abs())
+        wrong = apart & ~stale
+        print(close, "missing", int(d[close].isna().sum()), "filled", int((d[close].isna() & d[book].notna()).sum()), "corrected", int(wrong.sum()), "archive kept", int(stale.sum()))
+        d[close] = d[book].where(wrong | d[close].isna(), d[close])
+        d.loc[wrong & ((d[opened] - d[close]).abs() >= far), opened] = np.nan      # the opener carries the same mistake
+        if close == "sp_close":
+            d.loc[stale, ["ml_home", "ml_away"]] = np.nan
+    return d
+
+
 def games(folder):
     s = schedule(folder, OLD)
     a = pd.read_csv(HISTORY / "archive_2011_2022.csv").rename(columns={"hs": "hs2", "as": "as2"})
@@ -82,10 +97,9 @@ def games(folder):
     d = d.set_index("eid").join(e)
     both = d.dropna(subset=["sp_close", "s"])
     print(f"archive vs sportsbooks on {len(both)} games: spread within 1 {((both.sp_close - both.s).abs() <= 1).mean():.1%}, total within 2 {((both.tot_close - both.t).abs() <= 2).mean():.1%}")
-    for c, m, far in (("sp_close", "s", 3), ("tot_close", "t", 6)):      # an archive number far from several books is a typing error
-        wrong = d[c].notna() & d[m].notna() & (d["books"] >= 3) & ((d[c] - d[m]).abs() >= far)
-        print(c, "missing", int(d[c].isna().sum()), "filled", int((d[c].isna() & d[m].notna()).sum()), "corrected", int(wrong.sum()))
-        d[c] = d[m].where(wrong | d[c].isna(), d[c])
+    third = {k: next((x[2:4] for x in v if x[0] == "1002"), [None, None]) for k, v in odds.items()}
+    d["s3"], d["t3"] = (pd.to_numeric(pd.Series([third[k][i] for k in d.index], index=d.index)) for i in (0, 1))
+    d = settle(d)
     clash = (d["sp_close"].abs() >= 1.5) & d["ml_home"].notna() & (np.sign(d["sp_close"]) != np.where(d["ml_home"] < d["ml_away"], -1, 1))
     print("spread and moneyline still name different favourites, dropped:", int(clash.sum()))
     d.loc[clash, ["sp_open", "sp_close"]] = np.nan

@@ -1,10 +1,7 @@
 """Rosters, season averages, former teams, injuries and what players do after sitting out."""
 from __future__ import annotations
 
-import numpy as np
-import pandas as pd
-
-from .common import BY_ESPN, CACHE, TEAMS, get_json, now_utc, read_json, write_json
+from .common import BY_ESPN, CACHE, TEAMS, get_json, read_json, write_json
 from .history import SITE, WEB, pool
 
 BIOS = CACHE / "team_history.json"
@@ -52,6 +49,13 @@ def team_histories(roster: list[dict], cached: dict) -> tuple[dict, list]:
     for p, stints in got:
         out[p["pid"]] = {"name": p["name"], "team": p["team"], "stints": stints}
     return out, bad
+
+
+def fill_rosters(roster: list[dict], bios: dict) -> list[dict]:
+    """A team whose roster did not load keeps the players it had last time, without birthdays and birthplaces."""
+    have, known = {p["team"] for p in roster}, {p["pid"] for p in roster}
+    return roster + [{"pid": k, "name": v["name"], "team": v["team"], "pos": None, "exp": None, "dob": "", "birth_city": None, "birth_state": None, "birth_country": None}
+                     for k, v in bios.items() if v["team"] not in have and k not in known]
 
 
 def load_bios() -> dict:

@@ -109,8 +109,8 @@ def old_team(p: dict, opp: str, bio: dict | None, logs: pd.DataFrame, avg: dict)
 
 # ---------- teams ----------
 
-def team_state(abbr: str, ev: dict, events: list[dict], here: tuple) -> dict:
-    """Rest, travel and form going into one game."""
+def team_state(abbr: str, ev: dict, events: list[dict], here: tuple | None) -> dict:
+    """Rest, travel and form going into one game. Distance needs both places to be known."""
     start = parse_time(ev["start"])
     past = sorted((e for e in events if abbr in (e["home"], e["away"]) and parse_time(e["start"]) < start and e["eid"] != ev["eid"]
                    and e["status"] not in ("STATUS_POSTPONED", "STATUS_CANCELED")), key=lambda e: e["start"])
@@ -122,8 +122,9 @@ def team_state(abbr: str, ev: dict, events: list[dict], here: tuple) -> dict:
         out["b2b"] = out["rest"] == 0
         was = weather.place(q["home"], q["neutral"], q["city"])
         out["from"] = q["city"] or TEAMS[q["home"]]["name"]
-        out["miles"] = round(miles(was[0], was[1], here[0], here[1]))
-        if out["rest"] <= 2:
+        if was and here:
+            out["miles"] = round(miles(was[0], was[1], here[0], here[1]))
+        if was and here and out["rest"] <= 2:
             out["tz_shift"] = tz_hours(here[2], start) - tz_hours(was[2], start)
         out["last4"] = 1 + sum((d - dt.date.fromisoformat(e["date"])).days <= 3 for e in past)   # games in 4 nights, tonight included
         for e in reversed(past):
@@ -208,15 +209,16 @@ def standouts(g: dict) -> list[dict]:
                 + ("" if fresh or not p["missed"] else f" Not new: {p['missed']} games missed, so the line already reflects it."))
         elif p["role"] in ("star", "starter") and p["status"] != "Out":
             add(80 if p["role"] == "star" else 58, "injury", f"{p['name']} ({nick(p['team'])}) is {p['status'].lower()} with {article(p['what'])}. Check before tip-off.")
+    maybe = "" if g["injuries_known"] else ", if healthy (the injury list did not load)"
     for p in g["old_team"]:
         if p["role"] == "depth":
             continue
         big = p["role"] in ("star", "starter")
         if p["first_back"]:
-            add(92 if big else 70, "oldteam", f"First game for {p['name']} against the {nick(p['opp'])} since leaving. Last played for them in {dt.date.fromisoformat(p['left']):%B %Y}.")
+            add(92 if big else 70, "oldteam", f"First game for {p['name']} against the {nick(p['opp'])} since leaving{maybe}. Last played for them in {dt.date.fromisoformat(p['left']):%B %Y}.")
         elif big:
             tail = f" Averaging {p['avg_vs']:.0f} in {p['n']} games against them since (usual: {p['usual']:.0f})." if p["n"] >= 2 and p["usual"] is not None else ""
-            add(74 if p["role"] == "star" else 55, "oldteam", f"{p['name']} faces a former team, the {nick(p['opp'])} ({p['years']}).{tail}")
+            add(74 if p["role"] == "star" else 55, "oldteam", f"{p['name']} faces a former team, the {nick(p['opp'])} ({p['years']}){maybe}.{tail}")
     for p in g["returning"]:
         if p["role"] in ("star", "starter"):
             add(78 if p["role"] == "star" else 60, "return", f"{p['name']} ({nick(p['team'])}) could be back after missing {p['missed']} game{'s' * (p['missed'] != 1)}.")
@@ -291,6 +293,7 @@ def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict],
     dates = sorted({g["date"] for g in games})
     got, bad = pool(lambda d: market_rows(fetch_market_day(d)), dates, 3)
     log("live betting splits", not bad, bad)
+    no_lines = {d for d, _ in bad}
     lines = {(r["date"], r["home"], r["away"]): r for x in got for r in x}
     got, bad = pool(ref_rows, [d for d in dates if d <= (now.astimezone(ET).date() + dt.timedelta(days=1)).isoformat()], 2)
     log("tonight's referees", not bad, bad)
@@ -305,7 +308,8 @@ def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict],
     log("player lines tonight", not bad, bad)
     props = dict(got)
     spots = {g["eid"]: weather.place(g["home"], g["neutral"], g["city"]) for g in games}
-    got, bad = pool(lambda g: (g["eid"], weather.at_tipoff(*spots[g["eid"]][:2], g["start"])), games, 4)
+    got, bad = pool(lambda g: (g["eid"], weather.at_tipoff(*spots[g["eid"]][:2], g["start"])), [g for g in games if spots[g["eid"]]], 4)
+    bad += [(g["eid"], f"could not find {g['city']}") for g in games if not spots[g["eid"]]]
     log("weather", not bad, bad)
     sky = dict(got)
     by_team: dict[str, list] = {}
@@ -325,7 +329,7 @@ def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict],
             for p in by_team.get(team, []):
                 a, i = avg.get(p["pid"]), (hurt or {}).get(p["pid"])
                 last = a["last"] if a else None
-                gone = sum(d > last for d in played[team]) if last else len(played[team]) if a else None
+                gone = sum(d > last for d in played[team]) if last else (len(played[team]) or None) if a else None      # None: the season has not started
                 line = (props.get(g["eid"]) or {}).get((p["pid"], "pts"))
                 base = {"pid": p["pid"], "name": p["name"], "team": team, "role": role(a), "pts": (a or {}).get("pts"), "min": (a or {}).get("min"),
                         "old_avg": bool(a and a["old"]), "missed": gone, "prop": (line["last"] or line["open"]) if line else None}
@@ -337,7 +341,7 @@ def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict],
                     o = old_team(p, opp, bios.get(p["pid"]), regular_or(logs, p["pid"]), a)
                     if o:
                         old.append({**o, "prop": base["prop"]})
-                    if gone and a["min"] >= 15 and a["gp"] >= 5:
+                    if hurt is not None and gone and a["min"] >= 15 and a["gp"] >= 5:      # without the injury list, anyone hurt would look ready
                         h = past_back.get(p["pid"])
                         ret.append({**base, "n": int(h["size"]) if h else 0, "diff": round(float(h["mean"]), 1) if h and h["size"] >= 3 else None})
                     if a and a["min"] >= 15:
@@ -353,11 +357,11 @@ def build(now, events, games, m, frames, bios, roster, log) -> tuple[list[dict],
         old.sort(key=lambda p: (order[p["role"]], not p["first_back"], -(p["min"] or 0)))
         ret.sort(key=lambda p: (order[p["role"]], -(p["pts"] or 0)))
         motive.sort(key=lambda p: -p["min"])
-        lat, lon, tz, alt = spots[g["eid"]]
+        spot = spots[g["eid"]]
         crew = refs.get((g["date"], home, away)) or []
         card = {k: g[k] for k in ("eid", "start", "date", "home", "away", "neutral", "venue", "city", "region", "tv", "home_rec", "away_rec", "note", "state")}
-        card.update(injuries_known=hurt is not None, out=out, old_team=old, returning=ret, motive=motive[:6], weather=sky.get(g["eid"]), alt=alt,
-                    state={t: team_state(t, g, events, (lat, lon, tz)) for t in (home, away)}, last_meeting=last_meeting(home, away, m, g["date"]),
+        card.update(injuries_known=hurt is not None, lines_known=g["date"] not in no_lines, out=out, old_team=old, returning=ret, motive=motive[:6], weather=sky.get(g["eid"]), alt=spot[3] if spot else None,
+                    state={t: team_state(t, g, events, spot) for t in (home, away)}, last_meeting=last_meeting(home, away, m, g["date"]),
                     betting=betting(row), refs=[{"name": r, **(records.get(ref_key(r)) or {"n": 0, "over": None})} for r in crew],
                     news=[{**n, "team": t} for t in (away, home) for n in stories.get(t, [])], live=g["state"])
         card["missing_pts"] = {t: round(sum(p["pts"] or 0 for p in out if p["team"] == t and p["status"] == "Out" and p["role"] != "depth"), 1) for t in (home, away)}

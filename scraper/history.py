@@ -189,7 +189,7 @@ STATS = {"Total Points": "pts", "Total Rebounds": "reb", "Total Assists": "ast"}
 def prop_rows(ev: dict, book: str = "100") -> list[dict]:
     """One line per player and stat, with the opening and latest price of each side.
 
-    `last_pre` is 1 when the latest line is stamped before tip-off. ESPN's stamps run about five hours ahead, so 0 does not mean in-game.
+    `last_pre` is 1 when the latest line is stamped before tip-off. ESPN's stamps run hours ahead, so 0 does not mean in-game.
     Each line arrives as two entries. Older entries say which is the over; newer ones do not, but keep
     the same order (over first), which scripts/check_prop_order.py confirms against results.
     Some seasons also list "8 or more points" style bets, which carry no over/under label; the labelled pair is the main line.
@@ -249,7 +249,7 @@ def load(path, cols) -> pd.DataFrame:
 
 
 # The same official, listed under another name in some seasons.
-REF_ALIAS = {"cherylflores": "cheflores", "matthewmyers": "mattmyers"}
+REF_ALIAS = {"cherylflores": "cheflores", "matthewmyers": "mattmyers", "dannicamosher": "dannicabaroody", "cppainter": "chelisapainter"}
 
 
 def ref_key(name) -> str:

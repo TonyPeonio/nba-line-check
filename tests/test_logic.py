@@ -216,11 +216,69 @@ def test_losing_a_play_in_game_is_not_elimination():
     assert facts.last_meeting("CHI", "MIA", m, "2026-10-21")["eliminated"] is True
 
 
-def test_one_dead_source_does_not_stop_the_update(monkeypatch):
+def outage(monkeypatch, hurt, played=True):
+    """One game's card with every outside source faked; `hurt` is the injury list, or None when it is down."""
     def down(*a, **k):
         raise SourceError("down")
+    for name, value in (("news", []), ("prop_rows", []), ("ref_rows", []), ("ref_records", {})):
+        monkeypatch.setattr(facts, name, lambda *a, v=value: v)
+    monkeypatch.setattr(facts, "injuries", down if hurt is None else lambda: hurt)
+    monkeypatch.setattr(facts, "fetch_market_day", down)
+    monkeypatch.setattr(facts.learn, "all_games", lambda m: m)
     monkeypatch.setattr(weather, "get_json", down)
-    assert weather.place("NY", True, "Paris")[2] == TEAMS["NY"]["tz"]
+    dates = [f"2026-11-{d:02d}" for d in range(1, 13)] if played else [f"2026-03-{d:02d}" for d in range(1, 13)]
+    season = 2027 if played else 2026
+    m = pd.DataFrame({"date": dates, "season": season, "type": "reg", "home": "NY", "away": "BOS", "hs": 110, "as": 100})
+    logs = pd.DataFrame([{"pid": pid, "eid": d, "date": d, "season": season, "team": team, "opp": opp, "min": 34.0, "pts": 25.0, "reb": 5, "ast": 5, "usual": 25.0}
+                         for d in dates for pid, team, opp, until in (("1", "NY", "BOS", 8), ("2", "NY", "BOS", 12), ("3", "BOS", "NY", 12)) if int(d[-2:]) <= until])
+    roster = [{"pid": p, "name": n, "team": t, "dob": "2000-01-01", "birth_city": None, "birth_country": None} for p, n, t in (("1", "Hurt Star", "NY"), ("2", "Fit Star", "NY"), ("3", "Old Friend", "BOS"))]
+    bios = {"3": {"stints": [{"team": "NY", "start": 2020, "end": 2024}, {"team": "BOS", "start": 2024, "end": None}]}}
+    ev = {"eid": "g", "start": "2026-11-14T00:00Z" if played else "2026-10-21T00:00Z", "date": "2026-11-13" if played else "2026-10-20", "home": "NY", "away": "BOS", "neutral": True, "city": "Atlantis",
+          "region": None, "venue": "", "tv": None, "home_rec": "", "away_rec": "", "note": None, "state": "pre", "status": "STATUS_SCHEDULED", "hs": None, "as": None}
+    status = {}
+    cards, *_ = facts.build(facts.parse_time(ev["start"]), [ev], [ev], m, {"logs": logs, "back": pd.DataFrame()}, bios, roster, lambda name, ok, bad: status.update({name: ok}))
+    return cards[0], status
+
+
+OUT = {"1": {"name": "Hurt Star", "team": "NY", "status": "Out", "updated": None, "what": "right knee", "back": None, "url": ""}}
+
+
+def test_without_the_injury_list_nobody_is_said_to_be_back(monkeypatch):
+    card, status = outage(monkeypatch, None)
+    assert card["injuries_known"] is False and card["returning"] == [] and not any("could be back" in t["text"] for t in card["top"])
+    assert any("Old Friend faces a former team" in t["text"] and "if healthy" in t["text"] for t in card["top"])
+    assert card["lines_known"] is False and not status["injury reports"] and not status["live betting splits"]
+    card, _ = outage(monkeypatch, OUT)
+    assert card["out"][0]["missed"] == 4 and not any("if healthy" in t["text"] for t in card["top"])
+
+
+def test_an_unknown_city_gets_no_borrowed_weather_or_miles(monkeypatch):
+    card, status = outage(monkeypatch, OUT)
+    assert card["weather"] is None and card["alt"] is None and card["state"]["NY"]["miles"] is None and not status["weather"]
+    assert weather.place("NY", True, "Paris")[2] == "Europe/Paris", "known neutral cities need no lookup"
+
+
+def test_before_the_season_nobody_played_last_game(monkeypatch):
+    card, _ = outage(monkeypatch, OUT, played=False)
+    assert card["out"][0]["missed"] is None and card["out"][0]["old_avg"]
+
+
+def test_a_missing_roster_falls_back_to_last_time():
+    bios = {"1": {"name": "A", "team": "NY", "stints": []}, "2": {"name": "B", "team": "BOS", "stints": []}, "3": {"name": "C", "team": "NY", "stints": []}}
+    have = [{"pid": "2", "name": "B", "team": "BOS"}, {"pid": "3", "name": "C", "team": "BOS"}]      # C was traded, New York's roster is down
+    assert [(p["pid"], p["team"]) for p in players.fill_rosters(have, bios)] == [("2", "BOS"), ("3", "BOS"), ("1", "NY")]
+
+
+def test_old_lines_are_settled_by_a_third_source():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("backfill_old", h.HISTORY.parent.parent / "scripts" / "backfill_old.py")
+    b = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(b)
+    d = pd.DataFrame({"books": [9, 9, 9, 0], "sp_open": [-12.5, -5.5, -4, 3], "sp_close": [-8.5, -5, -4, 3], "s": [-12.5, 6.5, -4.5, np.nan], "s3": [-8.5, 6.5, -4, np.nan],
+                      "tot_open": 210.0, "tot_close": 210.0, "t": 210.0, "t3": 210.0, "ml_home": [-1020, 240, -180, np.nan], "ml_away": [820, -260, 160, np.nan]})
+    r = b.settle(d)
+    assert r["sp_close"].tolist() == [-8.5, 6.5, -4, 3] and np.isnan(r["ml_home"][0]) and r["ml_home"][1] == 240
+    assert r["sp_open"][0] == -12.5 and np.isnan(r["sp_open"][1]), "a swapped sign takes the opener with it"
 
 
 def test_late_prices_are_paid_at_the_last_price():

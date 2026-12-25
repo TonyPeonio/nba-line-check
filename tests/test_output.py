@@ -30,7 +30,7 @@ def test_games_are_complete():
         out = {p["pid"] for p in g["out"] if p["status"] == "Out"}
         assert not out & {p["pid"] for p in g["old_team"] + g["returning"]}, "a player listed out is also listed as playing"
         for t in g["top"]:
-            assert not re.search(r"None|nan|\bNaN\b|  ", t["text"]), t["text"]
+            assert not re.search(r"\b(None|nan|NaN)\b|  ", t["text"]), t["text"]
         b = g["betting"]
         if b:
             assert abs(b["spread"]) <= 30 and (b["money"] is None or 50 <= b["money"] <= 100)

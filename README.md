@@ -40,7 +40,7 @@ If one source is down, the page says so and the rest still updates. If the finis
 - Reported splits were far more lopsided in 2023-24 than in later seasons, so most games with 90% or more of the money on one side come from that season. The page also tests the most lopsided tenth of every season.
 - Opening lines for 2023-24 are the median of the sportsbooks in ESPN's archive. Later seasons use Action Network's opener.
 - Closing lines go back to December 2011; about 1% of older games lack one. About 7% of games before 2022-23 lack an opening line, and 2022-23 has none. Referees are on record since December 2015.
-- Older closing lines come from an archive, checked against every sportsbook ESPN has on file. The two agree within a point on about 99% of games; clear errors were corrected or dropped.
+- Older closing lines come from an archive. Where ESPN has sportsbooks on file (2013-14 on), the two agree within a point on about 99% of spreads and within two points on about 99% of totals; the few large gaps were settled with a third source or dropped. For 2012-13 only spreads could be checked, against projections, and 2011-12 could not be checked.
 - Player lines start in October 2022 and are missing for some months; the page lists the months it has. They come from one sportsbook at a time. The last price before a game is on record only since October 2025.
 - The player-line model shows a small profit at opening prices and none at the last price on record, so the page lists no player picks.
 - Player lines at long odds (an implied chance outside 35% to 65%) are treated as alternate lines and left out.

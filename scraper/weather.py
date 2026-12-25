@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from functools import lru_cache
 
 import pandas as pd
 
@@ -47,16 +48,27 @@ def update_history(market: pd.DataFrame) -> list:
     return bad
 
 
-def place(home: str, neutral: bool, city: str | None):
-    """Coordinates and time zone for a game; neutral-site cities are looked up by name."""
-    t = TEAMS[home]
-    if not neutral or not city:
-        return t["lat"], t["lon"], t["tz"], t["alt"]
+# Where the league plays its neutral-site games: latitude, longitude, time zone, altitude in feet.
+CITIES = {"Mexico City": (19.43, -99.13, "America/Mexico_City", 7349), "Paris": (48.85, 2.35, "Europe/Paris", 138), "London": (51.51, -0.13, "Europe/London", 82),
+          "Manchester": (53.48, -2.24, "Europe/London", 167), "Berlin": (52.52, 13.41, "Europe/Berlin", 243), "Las Vegas": (36.17, -115.14, "America/Los_Angeles", 2001),
+          "Indianapolis": (39.77, -86.16, "America/Indiana/Indianapolis", 715)}
+
+
+@lru_cache(None)
+def _look_up(city: str):
     try:
         r = (get_json(GEOCODE, {"name": city, "count": 1}).get("results") or [None])[0]
-    except SourceError:      # better the usual arena's coordinates than no update at all
+    except SourceError:
         r = None
-    return (r["latitude"], r["longitude"], r["timezone"], round((r.get("elevation") or 0) * 3.281)) if r else (t["lat"], t["lon"], t["tz"], t["alt"])
+    return (r["latitude"], r["longitude"], r["timezone"], round((r.get("elevation") or 0) * 3.281)) if r else None
+
+
+def place(home: str, neutral: bool, city: str | None):
+    """Coordinates, time zone and altitude for a game, or None for a neutral site that cannot be found."""
+    t = TEAMS[home]
+    if not neutral:
+        return t["lat"], t["lon"], t["tz"], t["alt"]
+    return CITIES.get(city) or (_look_up(city) if city else None)
 
 
 def at_tipoff(lat: float, lon: float, start: str) -> dict | None:
