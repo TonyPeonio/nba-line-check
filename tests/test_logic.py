@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from scraper import facts, history as h, learn as L, model as M, players
-from scraper.common import TEAMS, et_date, miles, season_of, wilson, write_json
+from scraper import facts, history as h, learn as L, model as M, players, weather
+from scraper.common import TEAMS, SourceError, et_date, miles, season_of, wilson, write_json
 
 
 def offer(side, value, odds=-110, tix=None, money=None):
@@ -171,8 +171,65 @@ def test_elimination_games_skip_game_seven():
 
 def test_near_misses_counts_equal_bands():
     g = pd.DataFrame({"sp_close": [-12, -12, -12, 12, -12, -4], "margin": [5, 20, 30, -3, -8, 2]})
+    g["eid"] = list("abcdef")
     short, covered = M.near_misses(g)
     assert (short["k"], short["n"]) == (2, 3) and (covered["k"], covered["n"]) == (2, 5)
+    short, covered = M.near_misses(g, {"a"})
+    assert (short["k"], short["n"]) == (1, 2) and covered["n"] == 5, "an overtime win still counts as a bet, but not as easing off"
+
+
+def test_overtime_does_not_look_like_easing_off():
+    """Fair games: margins are symmetric around the spread, ties go to overtime and end close."""
+    rng, n = np.random.default_rng(4), 60000
+    margin = np.round(rng.normal(12, 12.6, n))
+    tied = margin == 0
+    margin[tied] = rng.choice([-5, -3, 3, 5, 7, 9], tied.sum())
+    g = pd.DataFrame({"eid": [str(i) for i in range(n)], "sp_close": -12.0, "margin": margin})
+    logs = pd.DataFrame({"eid": np.repeat(g["eid"], 2), "team": ["NY", "BOS"] * n, "min": np.repeat(np.where(tied, 265.0, 240.0), 2)})
+    extra = M.overtime(logs)
+    assert len(extra) == tied.sum()
+    assert abs(M.near_misses(g, extra)[0]["rate"] - 0.5) < 0.01
+
+
+def test_both_sides_of_a_game():
+    x = M.both_sides(frame(tix_home=70, mon_home=40, sp_open=1.5, sp_close=3.5))      # NY lost by 10
+    home, away = x.iloc[0], x.iloc[1]
+    assert (home["tickets"], home["money"], home["move"], home["cover_by"]) == (70, 40, 2, -6.5)
+    assert (away["tickets"], away["money"], away["move"], away["cover_by"]) == (30, 60, -2, 6.5)
+
+
+def test_referees_keep_one_record_when_a_name_changes():
+    d = pd.DataFrame({"date": ["2023-01-01", "2024-01-01", "2025-01-01"], "ref1": ["Cheryl Flores", "Che Flores", "Sha'Rae Mitchell"], "ref2": ["Sharae Mitchell", None, "Che Flores"], "ref3": None})
+    r = h.one_name_each(d)
+    assert r["ref1"].tolist() == ["Che Flores", "Che Flores", "Sha'Rae Mitchell"] and r["ref2"].fillna("").tolist() == ["Sha'Rae Mitchell", "", "Che Flores"]
+
+
+def test_months_need_lines_for_most_games():
+    g = pd.DataFrame({"eid": [str(i) for i in range(12)], "date": ["2024-10-25"] * 4 + ["2024-11-10"] * 4 + ["2024-12-10"] * 4})
+    p = pd.DataFrame({"eid": [str(i) for i in (0, 1, 2, 4, 5, 8) for _ in range(12)]})
+    assert M.prop_periods(p, g) == [["2024-10", "2024-11"]]
+
+
+def test_losing_a_play_in_game_is_not_elimination():
+    m = pd.DataFrame([("2026-04-14", "PHX", "POR", 100, 110), ("2026-04-17", "PHX", "GS", 120, 110), ("2026-04-14", "MIA", "CHI", 90, 99)], columns=["date", "home", "away", "hs", "as"]).assign(season=2026, type="post")
+    assert facts.last_meeting("PHX", "POR", m, "2026-10-21")["eliminated"] is False
+    assert facts.last_meeting("CHI", "MIA", m, "2026-10-21")["eliminated"] is True
+
+
+def test_one_dead_source_does_not_stop_the_update(monkeypatch):
+    def down(*a, **k):
+        raise SourceError("down")
+    monkeypatch.setattr(weather, "get_json", down)
+    assert weather.place("NY", True, "Paris")[2] == TEAMS["NY"]["tz"]
+
+
+def test_late_prices_are_paid_at_the_last_price():
+    d = pd.DataFrame({"date": ["2025-11-01"] * 3, "over": [0, 0, 0], "fair": 0.5, "px_over": -110, "px_under": -110, "ret_over": -1.0, "ret_under": 100 / 110,
+                      "open": [20.5, 9.5, 5.5], "last": [20.5, 9.5, 6.5], "now_over": [110, -110, -110], "now_under": [-140, -110, -110]})
+    r = L.prop_record(d, np.array([0.45, 0.45, 0.45]))["late"]
+    assert r["lines"] == 2 and r["opening"]["n"] == r["kept"]["n"] == 2, "a line whose number moved is no longer the same bet"
+    assert r["opening"]["ret"] == pytest.approx(100 / 110) and r["kept"]["ret"] == pytest.approx((100 / 140 + 100 / 110) / 2)
+    assert r["picks"]["n"] == 1, "at -140 a 55% under is no longer worth it"
 
 
 def test_model_finds_a_planted_fix():
@@ -224,7 +281,7 @@ def test_shared_seasons_are_parsed(monkeypatch):
 
 def bet(value, price, side=None, pid="7"):
     return {"type": {"name": "Total Points"}, "athlete": {"$ref": f"x/athletes/{pid}?a"}, "open": {"target": {"value": value}, **({side: {}} if side else {})}, "current": {},
-            "odds": {"american": {"open": price}}}
+            "odds": {"american": {"open": price, "value": "-135"}}}
 
 
 def test_main_player_line_is_picked_from_the_labelled_pair(monkeypatch):
@@ -236,6 +293,7 @@ def test_main_player_line_is_picked_from_the_labelled_pair(monkeypatch):
         return [(r["open"], r["px_over"], r["px_under"]) for r in h.prop_rows(ev)]
 
     assert rows(bet(24.5, "-120"), bet(24.5, "+100")) == [(24.5, -120, 100)]
+    assert h.prop_rows(ev)[0]["now_over"] == -135
     assert rows(bet(30, "+260"), bet(24.5, "+100", "under"), bet(24.5, "-120", "over"), bet(20, "-300")) == [(24.5, -120, 100)]
     assert rows(bet(24.5, "-120"), bet(30.5, "+260")) == [], "two different numbers and no labels: the main line is unknown"
     assert rows(bet(24.5, "-120", "over"), bet(24.5, "+100", "under"), bet(30.5, "+260", "over"), bet(30.5, "-350", "under")) == []

@@ -5,7 +5,7 @@ import datetime as dt
 
 import pandas as pd
 
-from .common import HISTORY, TEAMS, get_json, parse_time
+from .common import HISTORY, TEAMS, SourceError, get_json, parse_time
 from .history import pool
 
 FORECAST = "https://api.open-meteo.com/v1/forecast"
@@ -52,7 +52,10 @@ def place(home: str, neutral: bool, city: str | None):
     t = TEAMS[home]
     if not neutral or not city:
         return t["lat"], t["lon"], t["tz"], t["alt"]
-    r = (get_json(GEOCODE, {"name": city, "count": 1}).get("results") or [None])[0]
+    try:
+        r = (get_json(GEOCODE, {"name": city, "count": 1}).get("results") or [None])[0]
+    except SourceError:      # better the usual arena's coordinates than no update at all
+        r = None
     return (r["latitude"], r["longitude"], r["timezone"], round((r.get("elevation") or 0) * 3.281)) if r else (t["lat"], t["lon"], t["tz"], t["alt"])
 
 

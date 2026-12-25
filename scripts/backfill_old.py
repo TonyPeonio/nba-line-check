@@ -9,7 +9,7 @@
 <dir> holds pb_YYYY.parquet and sc_YYYY.parquet: espn_nba_player_boxscores and espn_nba_schedules from
 github.com/sportsdataverse/sportsdataverse-data (CC BY 4.0). Needs pyarrow, which the daily job does not.
 """
-import datetime as dt
+import json
 import statistics
 import sys
 import time
@@ -23,7 +23,8 @@ from scraper import history as h  # noqa: E402
 from scraper.common import BY_ESPN, HISTORY, et_date  # noqa: E402
 
 OLD = range(2012, 2024)
-BOOKS = ("58", "40", "45", "47", "41", "50", "53", "36")      # one entry per company
+NOT_BOOKS = {"21", "23", "37", "44", "46", "48", "59", "2000", "1001", "1002", "1003", "1004", "1005"}      # projections, averages, openers and live odds
+PROJECTIONS = {"1001", "1002", "1003", "1004"}
 
 
 def schedule(folder, years) -> pd.DataFrame:
@@ -44,37 +45,56 @@ def schedule(folder, years) -> pd.DataFrame:
     return d[(d["hs"] > 50) & (d["as"] > 50)]
 
 
-def closing(eid):
-    """Middle closing line across books, with the moneyline of the book closest to it."""
-    j = h.get_json(f"{h.CORE}/events/{eid}/competitions/{eid}/odds", missing_ok=True) or {}
-    items = {str(x["provider"]["id"]): x for x in j.get("items") or []}
-    b = [items[k] for k in BOOKS if k in items and items[k].get("spread") is not None and abs(items[k]["spread"]) <= 30]
+def fetch_odds(eid):
+    j = h.get_json(f"{h.CORE}/events/{eid}/competitions/{eid}/odds", {"limit": 100}, missing_ok=True) or {}
+    return eid, [[str(x["provider"]["id"]), x["provider"].get("name"), x.get("spread"), x.get("overUnder"),
+                  (x.get("homeTeamOdds") or {}).get("moneyLine"), (x.get("awayTeamOdds") or {}).get("moneyLine")] for x in j.get("items") or []]
+
+
+def closing(books):
+    """Middle closing line across real sportsbooks, with the moneyline of the book closest to it."""
+    b = [x for x in books if x[0] not in NOT_BOOKS and x[2] is not None and abs(x[2]) <= 30]
     if not b:
-        return eid, None, None, None, None
-    sp = round(statistics.median(x["spread"] for x in b) * 2) / 2
-    tot = [x["overUnder"] for x in b if x.get("overUnder") and 150 <= x["overUnder"] <= 280]
-    ml = [(abs(x["spread"] - sp), (x.get("homeTeamOdds") or {}).get("moneyLine"), (x.get("awayTeamOdds") or {}).get("moneyLine")) for x in b]
-    ml = sorted((x for x in ml if x[1] and x[2] and abs(x[1]) >= 100 and abs(x[2]) >= 100), key=lambda x: x[0])
-    return eid, sp, round(statistics.median(tot) * 2) / 2 if tot else None, *(ml[0][1:] if ml else (None, None))
+        return 0, None, None, None, None
+    sp = round(statistics.median(x[2] for x in b) * 2) / 2
+    tot = [x[3] for x in b if x[3] and 150 <= x[3] <= 280]
+    ml = sorted(((abs(x[2] - sp), x[4], x[5]) for x in b if x[4] and x[5] and abs(x[4]) >= 100 and abs(x[5]) >= 100), key=lambda x: x[0])
+    return len(b), sp, round(statistics.median(tot) * 2) / 2 if tot else None, *(ml[0][1:] if ml else (None, None))
 
 
 def games(folder):
     s = schedule(folder, OLD)
     a = pd.read_csv(HISTORY / "archive_2011_2022.csv").rename(columns={"hs": "hs2", "as": "as2"})
+    late = a["date"].between("2019-08-01", "2019-10-15")      # the 2020 bubble, filed under the wrong year
+    a.loc[late, "date"] = "2020" + a.loc[late, "date"].str[4:]
     d = s.merge(a, on=["date", "home", "away"], how="left")
     print("games", len(d), "with archive lines", d.sp_close.notna().sum(), "of", len(a), "archive rows")
     bad = d["hs2"].notna() & ((d["hs"] != d["hs2"]) | (d["as"] != d["as2"]))
     print("scores that disagree with the archive:", int(bad.sum()))
     d.loc[bad, ["sp_open", "sp_close", "tot_open", "tot_close"]] = np.nan
-    check = d[d["sp_close"].notna()].sample(150, random_state=5)["eid"].tolist()
-    need = d[d["sp_close"].isna()]["eid"].tolist()
-    got, fail = h.pool(closing, need + check, 8)
-    print("odds requests", len(need) + len(check), "failed", len(fail), fail[:2])
-    e = pd.DataFrame(got, columns=["eid", "s", "t", "ml_home", "ml_away"]).set_index("eid")
-    c = d[d["eid"].isin(check)].set_index("eid").join(e[["s", "t"]]).dropna(subset=["s"])
-    print(f"archive vs ESPN on {len(c)} games: spread within 1 {((c.sp_close - c.s).abs() <= 1).mean():.0%}, total within 2 {((c.tot_close - c.t).abs() <= 2).mean():.0%}")
+    cache = Path(folder) / "odds.json"      # every book's line for every game, fetched once
+    odds = json.loads(cache.read_text()) if cache.exists() else {}
+    got, fail = h.pool(fetch_odds, [e for e in d["eid"] if e not in odds], 8)
+    odds.update(dict(got))
+    cache.write_text(json.dumps(odds))
+    print("odds requests", len(got), "failed", len(fail), fail[:2])
+    e = pd.DataFrame([(k, *closing(v)) for k, v in odds.items()], columns=["eid", "books", "s", "t", "ml_home", "ml_away"]).set_index("eid")
     d = d.set_index("eid").join(e)
-    d["sp_close"], d["tot_close"] = d["sp_close"].fillna(d["s"]), d["tot_close"].fillna(d["t"])
+    both = d.dropna(subset=["sp_close", "s"])
+    print(f"archive vs sportsbooks on {len(both)} games: spread within 1 {((both.sp_close - both.s).abs() <= 1).mean():.1%}, total within 2 {((both.tot_close - both.t).abs() <= 2).mean():.1%}")
+    for c, m, far in (("sp_close", "s", 3), ("tot_close", "t", 6)):      # an archive number far from several books is a typing error
+        wrong = d[c].notna() & d[m].notna() & (d["books"] >= 3) & ((d[c] - d[m]).abs() >= far)
+        print(c, "missing", int(d[c].isna().sum()), "filled", int((d[c].isna() & d[m].notna()).sum()), "corrected", int(wrong.sum()))
+        d[c] = d[m].where(wrong | d[c].isna(), d[c])
+    clash = (d["sp_close"].abs() >= 1.5) & d["ml_home"].notna() & (np.sign(d["sp_close"]) != np.where(d["ml_home"] < d["ml_away"], -1, 1))
+    print("spread and moneyline still name different favourites, dropped:", int(clash.sum()))
+    d.loc[clash, ["sp_open", "sp_close"]] = np.nan
+    # Some 2012-13 games have no real sportsbook on file, only projections. Those cannot replace a line, but they expose a swapped sign.
+    guess = pd.Series({k: statistics.median(x[2] for x in v if x[0] in PROJECTIONS and x[2] is not None) if any(x[0] in PROJECTIONS and x[2] is not None for x in v) else np.nan
+                       for k, v in odds.items()}).reindex(d.index)
+    swapped = (d["books"].fillna(0) == 0) & (d["sp_close"] * guess < 0) & ((d["sp_close"] - guess).abs() >= 8)
+    print("sign swapped in the archive, dropped:", int(swapped.sum()))
+    d.loc[swapped, ["sp_open", "sp_close"]] = np.nan
     d = d.reset_index()
     cols = ["eid", "date", "start", "type", "season", "home", "away", "hs", "as", "neutral", "tv", "sp_open", "sp_close", "tot_open", "tot_close", "ml_home", "ml_away"]
     d = h.save(d, HISTORY / "oldgames.csv", cols, ["eid"], ["start", "eid"])

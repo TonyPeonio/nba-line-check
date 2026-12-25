@@ -32,7 +32,7 @@ MARKET_COLS = ["id", "eid", "date", "start", "type", "season", "home", "away", "
 REF_COLS = ["date", "home", "away", "ref1", "ref2", "ref3"]
 LOG_COLS = ["pid", "eid", "date", "season", "team", "opp", "min", "pts", "reb", "ast"]
 TEXT_COLS = ["eid", "date", "start", "type", "home", "away", "tv", "ref1", "ref2", "ref3", "pid", "team", "opp", "stat"]
-PROP_COLS = ["eid", "date", "pid", "stat", "open", "last", "last_pre", "px_over", "px_under", "book"]
+PROP_COLS = ["eid", "date", "pid", "stat", "open", "last", "last_pre", "px_over", "px_under", "book", "now_over", "now_under"]
 
 
 # ---------- betting market ----------
@@ -187,9 +187,9 @@ STATS = {"Total Points": "pts", "Total Rebounds": "reb", "Total Assists": "ast"}
 
 
 def prop_rows(ev: dict, book: str = "100") -> list[dict]:
-    """One line per player and stat, with the opening price of each side.
+    """One line per player and stat, with the opening and latest price of each side.
 
-    `last_pre` is 1 when the latest line was posted before tip-off; later ones may be in-game lines.
+    `last_pre` is 1 when the latest line is stamped before tip-off. ESPN's stamps run about five hours ahead, so 0 does not mean in-game.
     Each line arrives as two entries. Older entries say which is the over; newer ones do not, but keep
     the same order (over first), which scripts/check_prop_order.py confirms against results.
     Some seasons also list "8 or more points" style bets, which carry no over/under label; the labelled pair is the main line.
@@ -210,7 +210,8 @@ def prop_rows(ev: dict, book: str = "100") -> list[dict]:
             continue
         side = "over" if "over" in o or "over" in c else "under" if "under" in o or "under" in c else None
         pid = q["athlete"]["$ref"].split("/athletes/")[1].split("?")[0]
-        price = _american(((q.get("odds") or {}).get("american") or {}).get("open"))
+        american = (q.get("odds") or {}).get("american") or {}
+        price = (_american(american.get("open")), _american(american.get("value")))
         pre = int(parse_time(q["lastUpdated"]) <= parse_time(ev["start"])) if q.get("lastUpdated") else 0
         found.setdefault((pid, stat), []).append((opened, last, side, price, pre))
     out = []
@@ -224,8 +225,9 @@ def prop_rows(ev: dict, book: str = "100") -> list[dict]:
         by_side = {x[2]: x[3] for x in e if x[2]}
         if len(e) == 2 and not by_side:
             by_side = {"over": e[0][3], "under": e[1][3]}
+        (over, now_over), (under, now_under) = by_side.get("over", (None, None)), by_side.get("under", (None, None))
         out.append({"eid": ev["eid"], "date": ev["date"], "pid": pid, "stat": stat, "open": e[0][0], "last": e[0][1],
-                    "last_pre": e[0][4], "px_over": by_side.get("over"), "px_under": by_side.get("under"), "book": int(book)})
+                    "last_pre": e[0][4], "px_over": over, "px_under": under, "book": int(book), "now_over": now_over, "now_under": now_under})
     return out
 
 
@@ -242,7 +244,28 @@ def _american(v):
 def load(path, cols) -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame(columns=cols)
-    return pd.read_csv(path, dtype={"id": "Int64", "eid": "string", "pid": "string"}, keep_default_na=True)
+    df = pd.read_csv(path, dtype={"id": "Int64", "eid": "string", "pid": "string"}, keep_default_na=True)
+    return one_name_each(df) if path == REFS else df
+
+
+# The same official, listed under another name in some seasons.
+REF_ALIAS = {"cherylflores": "cheflores", "matthewmyers": "mattmyers"}
+
+
+def ref_key(name) -> str:
+    k = "".join(c for c in str(name).lower() if c.isalpha())
+    return REF_ALIAS.get(k, k)
+
+
+def one_name_each(df: pd.DataFrame) -> pd.DataFrame:
+    """Spells each referee the way the newest game does, so one person has one record."""
+    cols = ["ref1", "ref2", "ref3"]
+    newest: dict[str, str] = {}
+    for row in df.sort_values("date", kind="stable")[cols].astype(object).itertuples(index=False):
+        newest.update({ref_key(n): n for n in row if isinstance(n, str)})
+    for c in cols:
+        df[c] = [newest[ref_key(n)] if isinstance(n, str) else None for n in df[c].astype(object)]
+    return df
 
 
 def save(df: pd.DataFrame, path, cols, keys, sort) -> pd.DataFrame:
@@ -310,10 +333,11 @@ def update(log) -> None:
         return
 
     got, bad = pool(lambda x: market_rows(fetch_market_day(x)), days, 4)
-    log("betting splits history", len(bad) == 0, bad)
     new = finished([r for rows in got for r in rows])
+    log("betting splits history", not bad and bool(new), bad or ([] if new else ["no finished games came back"]))
     if new:
         fresh = attach_events(pd.DataFrame(new).reindex(columns=MARKET_COLS), events)
+        fresh = fresh[fresh["eid"].isin({e["eid"] for e in done})]      # ESPN can call a game over later; without its box score everyone would look absent
         market = save(pd.concat([market.astype(object), fresh.astype(object)]), MARKET, MARKET_COLS, ["id"], ["start", "id"])
 
     got, bad = pool(ref_rows, days, 3)

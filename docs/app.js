@@ -26,7 +26,7 @@ const signed = (x, d = 1) => (Math.abs(x) < 0.05 && d === 1 ? "0.0" : (x > 0 ? "
 const spread = (x) => (x === 0 ? "even" : (x > 0 ? "+" : "−") + Math.abs(x));
 const plural = (n, w) => `${num(n)} ${w}${n === 1 ? "" : "s"}`;
 const day = (d, o = { month: "short", day: "numeric" }) => new Date(d.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", o);
-let teams = {}, theories = {};
+let teams = {}, theories = {}, returns = {};
 const nick = (a) => (teams[a] ? teams[a].nick : a);
 
 /* ---------- tooltip ---------- */
@@ -53,8 +53,13 @@ function evidence(key) {
   const say = {
     oldteam: () => `What history says: in ${num(t.n)} games against a former team, players scored ${signed(t.mean)} points compared with their usual. ` +
       (t.verdict === "yes" ? "The bump is real." : t.verdict === "slight" ? "The bump is real but too small to bet on." : "On average there is no real bump, so weigh the person, not the rule."),
-    back: () => `What history says: in ${num(t.n)} first games back, players scored ${signed(t.mean)} points compared with their usual and played ${signed(t.minutes)} minutes. ` +
-      (t.verdict === "opposite" ? "Sitting out has meant less scoring, not a boost." : t.verdict === "yes" ? "There is a boost." : "No clear effect."),
+    back: () => {
+      const r = returns.rows || [], one = r[0], long = r.filter((x) => /^(8|16)/.test(x.label)).pop();
+      return "What history says: the first game back is compared with the player's games just before sitting out. " +
+        (one && long ? `After one missed game, scoring changed by ${signed(one.mean)} points and minutes by ${signed(one.minutes)}. After ${long.label.replace("+ games", " or more").replace(" games", "")}, by ${signed(long.mean)} points and ${signed(long.minutes)} minutes.`
+          : `Scoring changed by ${signed(t.mean)} points and minutes by ${signed(t.minutes)}.`) +
+        (t.verdict === "opposite" ? " No boost." : t.verdict === "yes" ? " There is a boost." : " No clear effect.");
+    },
     tired: () => `What history says: teams on a back-to-back against a rested opponent covered ${pct(t.rate, 1)} of ${num(t.n)} spreads. ` +
       (t.verdict === "yes" ? "Fading them has paid." : "The line already accounts for it."),
     weather: () => `What history says: games are indoors. On the ${num(t.n)} harshest weather days, overs hit ${pct(t.rate)}. ` +
@@ -86,7 +91,8 @@ function gameCard(g) {
     : h("p", { class: "muted", style: "margin-top:12px" }, "Nothing unusual stands out for this one.");
 
   const main = g.out.filter((p) => p.role !== "depth"), deep = g.out.filter((p) => p.role === "depth");
-  const injuries = section("Injuries", main.length ? plural(main.length, "regular") : "No regulars",
+  const injuries = section("Injuries", g.injuries_known === false ? "Unavailable" : main.length ? plural(main.length, "regular") : "No regulars",
+    g.injuries_known === false ? h("p", {}, "The injury list did not load on the last update, so anyone could be out. Check before tip-off.") :
     h("div", { class: "two" }, sides.map((t) => {
       const a = main.filter((p) => p.team === t), d = deep.filter((p) => p.team === t);
       return h("div", {}, h("h3", {}, nick(t)), a.length ? h("ul", { class: "rows" }, a.map(injuryRow)) : h("p", { class: "muted small" }, "No regulars listed."),
@@ -107,7 +113,7 @@ function gameCard(g) {
     const x = g.state[t];
     return [x.rest === null ? "First game" : x.b2b ? "Played last night" : `${plural(x.rest, "day")} off`,
       x.miles > 0 && `${num(x.miles)} miles from last game (${x.from})`, x.tz_shift ? `${Math.abs(x.tz_shift)}-hour time change` : null,
-      x.road_trip >= 3 && `game ${x.road_trip + (t === g.away || g.neutral ? 1 : 0)} of a road trip`, x.last4 >= 3 && `game ${x.last4} in 4 nights`].filter(Boolean).join(" · ");
+      x.road_trip >= 3 && (t === g.away || g.neutral ? `game ${x.road_trip + 1} of a road trip` : `first game home after ${x.road_trip} on the road`), x.last4 >= 3 && `game ${x.last4} in 4 nights`].filter(Boolean).join(" · ");
   };
   const w = g.weather;
   const travel = section("Rest, travel and weather", sides.map((t) => `${nick(t)}: ${g.state[t].b2b ? "back-to-back" : g.state[t].rest === null ? "opener" : plural(g.state[t].rest, "day") + " off"}`).join(", "),
@@ -123,7 +129,7 @@ function gameCard(g) {
       b.money !== null && row("Spread bets", `${b.tickets}% of bets and ${b.money}% of money on the ${nick(b.team)}`),
       b.over_money !== null && row("Over or under", `${b.over_bets}% of bets and ${b.over_money}% of money on the over`)));
   const stars = g.stars.length > 0 && section("Star points lines", plural(g.stars.length, "player"),
-    h("ul", { class: "rows" }, g.stars.map((p) => row(`${p.name} (${nick(p.team)})`, `line ${p.line} · averages ${p.avg}` + (p.read && Math.max(p.read.v_over, p.read.v_under) >= 0 ? ` · the model prefers the ${p.read.v_over > p.read.v_under ? "over" : "under"}` : "")))), evidence("propstar"));
+    h("ul", { class: "rows" }, g.stars.map((p) => row(`${p.name} (${nick(p.team)})`, `line ${p.line} · ${p.old_avg ? `averaged ${p.avg} last season` : `averages ${p.avg}`}`))), evidence("propstar"));
 
   const lm = g.last_meeting;
   const more = section("More", "form, history, news",
@@ -274,7 +280,7 @@ function calculator(look) {
 /* ---------- tab 2: market ---------- */
 const VERDICT = { yes: "Holds up", slight: "Slight lean", no: "No sign of it", opposite: "Opposite is true", small: "Too few games" };
 function theoryResult(t) {
-  if (t.kind === "mean") return `${signed(t.mean)} points and ${signed(t.minutes)} minutes compared with usual, over ${num(t.n)} games`;
+  if (t.kind === "mean") return `${signed(t.mean)} points and ${signed(t.minutes)} minutes compared with ${t.key === "back" ? "just before" : "usual"}, over ${num(t.n)} games`;
   if (t.kind === "spread") return `Across ${t.refs} referees and ${num(t.n)} games, the gaps between them are ${t.verdict === "no" ? "about what luck produces" : `bigger than luck produces, but small: about ${t.typical.toFixed(1)} points a game for a typical referee`}`;
   const vs = Math.abs(t.expect - 0.5) > 0.002 ? `The odds implied ${pct(t.expect, 1)}` : "A coin flip is 50%";
   return `${pct(t.rate, 1)} ${t.what} in ${num(t.n)} cases. ${vs}`;
@@ -326,9 +332,10 @@ function renderMarket(m, look) {
 
   const lift = m.returns && m.returns.line;
   const back = m.returns && m.returns.rows && m.returns.rows.length > 0 && block("What players do after sitting out",
-    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Missed", "Points vs. usual", "Minutes vs. usual", "Games"].map((c, i) => h("th", { class: i ? "n" : null }, c)))),
+    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Missed", "Points", "Minutes", "Games"].map((c, i) => h("th", { class: i ? "n" : null }, c)))),
       h("tbody", {}, m.returns.rows.map((r) => h("tr", {}, h("td", {}, r.label), h("td", { class: "n" }, signed(r.mean)), h("td", { class: "n" }, signed(r.minutes)), h("td", { class: "n" }, num(r.n)))),
         m.returns.stars && h("tr", {}, h("td", {}, "Any length, 20+ point scorers"), h("td", { class: "n" }, signed(m.returns.stars.mean)), h("td", { class: "n" }, signed(m.returns.stars.minutes)), h("td", { class: "n" }, num(m.returns.stars.n)))))),
+    h("p", { class: "muted small" }, "The first game back, compared with the same player's games shortly before the absence."),
     lift && h("p", {}, `Does the line move for it? Books opened the points line ${Math.abs(lift.back - lift.normal).toFixed(1)} points ${lift.back < lift.normal ? "lower" : "higher"} than they normally would, and the over hit ${pct(lift.over.rate)} of ${num(lift.n)} times.`));
 
   // Machine learning. Game bets are judged at the closing line, player lines at the opening price.
@@ -338,8 +345,8 @@ function renderMarket(m, look) {
   const totalsClose = !beats(ln.total.picks) && ln.total.picks.rate > need && ln.total.exam_picks.rate > need;
   const ml = block("What machine learning found",
     h("p", {}, `Models studied ${num(model.games)} games since ${model.since.slice(0, 4)}: line movement, rest, travel, form, referees and, where known, the crowd's money. They were then asked to predict games they had never seen.`),
-    h("p", {}, anyGame ? "At least one game bet beat the break-even mark by more than luck explains." : `Over all those games, nothing beat the closing line by enough to rule out luck. A profit takes ${pct(need, 1)} right.`,
-      totalsClose && ` Totals came closest. The stronger picks were right ${pct(ln.total.picks.rate, 1)} of the time, and the true rate is likely between ${pct(ln.total.picks.lo, 1)} and ${pct(ln.total.picks.hi, 1)}.` +
+    h("p", {}, anyGame ? "At least one game bet beat the break-even mark by more than luck explains." : `Over all those games, nothing beat the closing line by enough to be sure of a profit, which takes ${pct(need, 1)} right.`,
+      totalsClose && ` Totals came closest. The stronger picks were right ${pct(ln.total.picks.rate, 1)} of the time${ln.total.picks.lo > 0.5 ? ", better than a coin flip" : ""}, but the likely range of ${pct(ln.total.picks.lo, 1)} to ${pct(ln.total.picks.hi, 1)} still includes break-even.` +
         (beats(ln.total.exam_picks) ? ` They have done better since ${since}, but one good stretch among six rows can still be luck.` : "")),
     table(["Game bets", "All unseen games", `Since ${since}`], [["spread", "Spreads"], ["total", "Over or under"], ["crowd", "Against the crowd"]].flatMap(([k, name]) =>
       [[name, cell(ln[k].every), cell(ln[k].exam)], [[name, "stronger picks only"], cell(ln[k].picks), cell(ln[k].exam_picks)]])),
@@ -347,19 +354,17 @@ function renderMarket(m, look) {
 
   const pr = model.props, all = pr && pr.every, ex = pr && pr.exam, back95 = (r) => `likely ${cash1(r.lo)} to ${cash1(r.hi)}`;
   const right = (r) => [pct(r.win, 1), `of ${num(r.n)}`];
-  const stat = { pts: "points", reb: "rebounds", ast: "assists" }, price = (x) => (x > 0 ? "+" : "−") + Math.abs(x);
-  const picks = pr && all.picks.n > 0 && block(all.picks.lo > 0 ? "Where the model did find an edge: player unders" : "Player lines: what the model found",
-    h("p", {}, `On player lines it took the bet only when the opening price looked wrong. ${pct(1 - all.picks.overs)} of those picks were unders, because overs are priced too high.`),
+  const late = pr && pr.late && pr.late.kept && pr.late.kept.n > 0 ? pr.late : null, early = pr && all.picks.lo > 0, gone = late && late.kept.lo <= 0;
+  const picks = pr && all.picks.n > 0 && block(!early ? "Player lines: what the model found" : gone ? "Player lines: an early edge that does not last" : "Player lines: where the model found an edge",
+    h("p", {}, `On player lines the model bet only when the opening price looked wrong. ${pct(1 - all.picks.overs)} of those picks were unders, because overs tend to be priced too high.`),
+    late && gone && h("p", {}, `${early ? "It made a little at the opening price. " : ""}Then prices move. On picks where the number itself never changed, taking the last price on record instead of the first turned ${cash1(late.opening.ret)} into ${cash1(late.kept.ret)} per $100. That is why this page does not list player picks.`),
     table(["Bets", "Right", "Per $100 bet"], [
-      ["Model's picks", right(all.picks), [cash1(all.picks.ret), back95(all.picks)]],
-      ex.picks.n && [["Model's picks", `since ${since}`], right(ex.picks), [cash1(ex.picks.ret), back95(ex.picks)]],
-      ex.still.n && [["Same, line barely moved", `since ${since}`], right(ex.still), [cash1(ex.still.ret), back95(ex.still)]],
+      [["Opening price", `since ${day(all.from, { month: "long", year: "numeric" })}`], right(all.picks), [cash1(all.picks.ret), back95(all.picks)]],
+      ex.picks.n && [["Opening price", `since ${since}`], right(ex.picks), [cash1(ex.picks.ret), back95(ex.picks)]],
+      late && [["Last price, same number", `since ${day(late.from, { month: "long", year: "numeric" })}`], right(late.kept), [cash1(late.kept.ret), back95(late.kept)]],
+      late && late.picks.n && [["Picked by the last price", `since ${day(late.from, { month: "long", year: "numeric" })}`], right(late.picks), [cash1(late.picks.ret), back95(late.picks)]],
       ["Every over", ["", `${num(all.lines)} lines`], cash1(all.all_overs)], ["Every under", ["", `${num(all.lines)} lines`], cash1(all.all_unders)]].filter(Boolean)),
-    h("p", { class: "muted small" }, `A thin edge with a real catch: these are opening prices at one sportsbook, and ${pct(1 - all.still.n / all.picks.n)} of those lines later moved.`),
-    m.prop_board.length > 0 && [h("h3", { style: "margin-top:16px" }, "Lines it would pick now"),
-      table(["Player", "Bet", "Model's chance"], m.prop_board.map((r) => [[r.name, `${nick(r.team)} vs. ${nick(r.opp)}, ${day(r.date)}`],
-        [`${r.over ? "Over" : "Under"} ${r.line} ${stat[r.stat]}`, `at ${price(r.price)}`], [pct(r.chance, 1), `price says ${pct(r.implied, 1)}`]])),
-      h("p", { class: "muted small" }, "Only lines still at their opening number. The model does not read injury news, so check that first.")]);
+    h("p", { class: "muted small" }, "All prices are from one sportsbook at a time."));
 
   const tonight = m.tonight.length > 0 && block("The crowd's side in upcoming games",
     h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "Crowd is on"), h("th", {}, "Similar past games"), h("th", {}, "Model on the total"))),
@@ -377,11 +382,13 @@ function renderMarket(m, look) {
 
   const proven = block("What has actually been proven",
     h("ul", { class: "rows" },
+      row("Malik Beasley, former Bucks guard", "Pleaded guilty in December 2026 to conspiracy to commit wire fraud. Prosecutors say he fixed or tried to fix his own stats in at least four 2024 games to help bettors.", "https://www.nbcnews.com/news/us-news/former-nba-star-malik-beasley-expected-change-plea-guilty-gambling-cha-rcna613653"),
+      row("Marves Fairley, bettor", "Pleaded guilty in May 2026 to fraud and money laundering conspiracy in the NBA case. He told the court he agreed to pay a player to change his performance. A prosecutor said that player was Terry Rozier, who has pleaded not guilty.", "https://www.nbcnews.com/news/us-news/gambling-guru-pleads-guilty-bribing-players-rcna347333"),
       row("Damon Jones, former player and coach", "Pleaded guilty in April 2026 to two counts of wire fraud conspiracy, and admitted using inside injury information for bets.", "https://www.espn.com/nba/story/_/id/48618707/ex-nba-player-damon-jones-1st-plead-guilty-gambling-case"),
       row("Jontay Porter, Raptors", "Banned by the NBA in April 2024 for tipping off bettors and leaving a game early. One $80,000 bet on him to underperform stood to win $1.1 million. He pleaded guilty that July.", "https://www.nba.com/news/jontay-porter-banned-from-nba"),
       row("Tim Donaghy, referee", "Pleaded guilty in 2007 to two federal charges tied to betting on NBA games and was sentenced to 15 months.", "https://en.wikipedia.org/wiki/2007_NBA_betting_scandal")),
-    h("p", {}, "The two recent cases were about player stats and inside injury news. Game scores and spreads, which is what most of this page can test, would not have shown them."),
-    h("p", { class: "muted small" }, "Others charged in the 2025 case have denied the allegations. This section was checked on December 24, 2026 and does not update itself."));
+    h("p", {}, "The recent cases were about player stats and inside injury news. Game scores and spreads, which is what most of this page can test, would not have shown them."),
+    h("p", { class: "muted small" }, "More people have been charged, and some of those cases are still open. A charge is not proof. This section was checked on December 25, 2026 and does not update itself."));
 
   const how = block("How this works",
     h("ul", { class: "rows" },
@@ -418,7 +425,7 @@ async function load() {
   const get = async (f) => { const r = await fetch(`data/${f}.json`, { cache: "no-cache" }); if (!r.ok) throw new Error(f); return r.json(); };
   const [facts, market, look, status] = await Promise.all(["facts", "market", "lookup", "status"].map(get));
   if (facts.updated === stamp) return;
-  stamp = facts.updated; teams = facts.teams; theories = Object.fromEntries(market.theories.map((t) => [t.key, t]));
+  stamp = facts.updated; teams = facts.teams; returns = market.returns || {}; theories = Object.fromEntries(market.theories.map((t) => [t.key, t]));
   renderGames(facts); renderMarket(market, look);
   $("#updated").textContent = ago(stamp);
   const bad = status.sources.filter((x) => !x.ok).map((x) => x.source);

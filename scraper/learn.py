@@ -132,11 +132,10 @@ MAIN_LINE = (0.35, 0.65)
 OLD_LOGS, OLD_PROPS = HISTORY / "oldlogs.csv.gz", HISTORY / "oldprops.csv.gz"
 
 
-def player_form(logs: pd.DataFrame, only: set | None = None) -> pd.DataFrame:
+def player_form(logs: pd.DataFrame) -> pd.DataFrame:
     """Every player-game with that player's record going in: season average, recent form, minutes and rest.
-    Games not yet played have blank results. `only` limits the output to those players."""
-    d = logs if only is None else logs[logs["pid"].isin(only)]
-    d = d.sort_values(["pid", "date", "eid"], kind="stable").reset_index(drop=True)
+    Games not yet played have blank results."""
+    d = logs.sort_values(["pid", "date", "eid"], kind="stable").reset_index(drop=True)
     d[[*STATS, "min"]] = d[[*STATS, "min"]].astype(float)
     k, ks = d.groupby("pid", sort=False), d.groupby(["pid", "season"], sort=False)
     who = d["pid"].astype("category").cat.codes      # rows are already in player order, so grouped results line up
@@ -345,7 +344,24 @@ def prop_record(d: pd.DataFrame, p) -> dict:
                 "picks": part(x[x["value"] >= 0]), "strong": part(x[x["value"] >= 0.04]), "still": part(still[still["value"] >= 0]),
                 "all_overs": float(x["ret_over"].mean()) if len(x) else None, "all_unders": float(x["ret_under"].mean()) if len(x) else None}
 
-    return {"before": span(e[e["date"] < EXAM]), "exam": span(e[e["date"] >= EXAM]), "every": span(e)}
+    return {"before": span(e[e["date"] < EXAM]), "exam": span(e[e["date"] >= EXAM]), "every": span(e), "late": late_prices(e, part)}
+
+
+def late_prices(e: pd.DataFrame, part) -> dict:
+    """The same bets for someone who arrives late: the number has not moved, but the price is the last one on record.
+    "kept" is the opening picks paid at the last price; "picks" chooses again by the last price."""
+    if "now_over" not in e:
+        return {}
+    x = e[(e["last"] == e["open"]) & e["now_over"].notna() & e["now_under"].notna()].copy()
+    if x.empty:
+        return {}
+    won = x["over"] == 1
+    over, under = np.where(won, payout(x["now_over"]), -1.0), np.where(won, -1.0, payout(x["now_under"]))
+    first = x["value"] >= 0
+    kept = part(x.assign(ret=np.where(x["is_over"], over, under))[first])
+    o, u = values(x["p"], x["now_over"], x["now_under"])
+    again = x.assign(ret=np.where(o > u, over, under), is_over=o > u, value=np.maximum(o, u))
+    return {"from": x["date"].min(), "lines": len(x), "opening": part(x[first]), "kept": kept, "picks": part(again[again["value"] >= 0])}
 
 
 def quarter(date: pd.Series) -> pd.Series:
